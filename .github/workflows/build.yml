@@ -1,0 +1,122 @@
+name: Build Realme GT Neo 2 (RMX3370) RUI 4.0 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_kpm:
+        description: "Patch kernel Image with SukiSU kpimg v0xe00 (KPM)"
+        type: boolean
+        required: true
+        default: true
+      zip_name:
+        description: "Output AnyKernel3 zip base name"
+        type: string
+        required: true
+        default: "realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex git kmod \
+            libelf-dev libncurses5-dev libssl-dev libtinfo5 libz3-4 \
+            python-is-python3 python3 unzip wget zip
+
+      - name: Download ZyC Clang 10.0.1 + LLD 10.0.1
+        run: |
+          mkdir -p "$HOME/clang-10"
+          curl -fsSL -o /tmp/clang-10.tar.gz \
+            "https://github.com/ZyCromerZ/Clang/releases/download/10.0.1-20220724-release/Clang-10.0.1-20220724.tar.gz"
+          tar -xzf /tmp/clang-10.tar.gz -C "$HOME/clang-10"
+          rm -f /tmp/clang-10.tar.gz
+          "$HOME/clang-10/bin/clang" --version
+
+      - name: Build kernel Image (kona-perf_defconfig)
+        run: |
+          export PATH="$HOME/clang-10/bin:$PATH"
+          make O=out ARCH=arm64 CC=clang LD=ld.lld \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            kona-perf_defconfig
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LD=ld.lld \
+            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KBUILD_BUILD_USER=realmeNeo2 \
+            KBUILD_BUILD_HOST=github-actions \
+            Image
+          ls -lh out/arch/arm64/boot/Image
+
+      - name: Patch Image with SukiSU KPM (kpimg v0xe00)
+        if: ${{ inputs.enable_kpm == true || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir -p /tmp/kpm
+          curl -fsSL -o /tmp/kpm/kptools-linux \
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux"
+          curl -fsSL -o /tmp/kpm/kpimg \
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg"
+          chmod +x /tmp/kpm/kptools-linux
+          cp out/arch/arm64/boot/Image /tmp/kpm/Image
+          /tmp/kpm/kptools-linux -p -i /tmp/kpm/Image -k /tmp/kpm/kpimg -o /tmp/kpm/oImage
+          /tmp/kpm/kptools-linux -l -i /tmp/kpm/oImage | grep -q "patched=true"
+          /tmp/kpm/kptools-linux -l -i /tmp/kpm/oImage | grep -q "version=0xe00"
+          mv /tmp/kpm/oImage out/arch/arm64/boot/Image
+
+      - name: Package Image-only AnyKernel3 zip
+        env:
+          ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157' }}
+        run: |
+          mkdir -p dist
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
+          cp out/arch/arm64/boot/Image /tmp/AnyKernel3/Image
+          cat << 'AKEOF' > /tmp/AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+          properties() { '
+          kernel.string=Realme GT Neo 2 RUI4 SukiSU-Nova + SUSFS v2.4.0 + NoMount + KPM + CPU-Spoof
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          . tools/ak3-core.sh;
+          dump_boot;
+          write_boot;
+          AKEOF
+          sed -i 's/^          //' /tmp/AnyKernel3/anykernel.sh
+          (cd /tmp/AnyKernel3 && zip -r9 "$GITHUB_WORKSPACE/dist/${ZIP_NAME}.zip" Image anykernel.sh META-INF tools modules patch ramdisk -x "*.git*")
+          (cd dist && sha256sum "${ZIP_NAME}.zip" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: realmeNeo2-kernel-zip
+          path: dist/*
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
