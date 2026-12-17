@@ -65,9 +65,7 @@
 #define VDSO_CLOCKMODE_ARCHTIMER 1
 #endif
 
-#ifndef ARM64_WORKAROUND_1418040
-#define ARM64_WORKAROUND_1418040 37
-#endif
+/* Do not fabricate ARM64_WORKAROUND_1418040 on < 5.x (bit 37 is ARM64_WORKAROUND_1542419 on 4.19). */
 
 #endif
 
@@ -156,9 +154,15 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
                     (struct vdso_data **)find_kernel_symbol_exact("vdso_data");
                 if (vdso_data_ptr && *vdso_data_ptr) {
                     struct vdso_data *vdso = *vdso_data_ptr;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
                     vdso[CS_HRES_COARSE].clock_mode =
                         VDSO_CLOCKMODE_ARCHTIMER;
                     vdso[CS_RAW].clock_mode = VDSO_CLOCKMODE_ARCHTIMER;
+#else
+                    /* On 4.19 arm64, clock_mode == use_syscall (!vdso_direct): 0 = direct vDSO archtimer. */
+                    vdso[CS_HRES_COARSE].clock_mode = 0;
+                    vdso[CS_RAW].clock_mode = 0;
+#endif
                 } else {
                     pr_warn("ksu: set_spoof_cpu failed to resolve 'vdso_data'\n");
                     ++missing;
@@ -183,6 +187,7 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
                 }
 
                 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
                     enum vdso_clock_mode *vd_default =
                         (enum vdso_clock_mode *)find_kernel_symbol_exact(
                             "vdso_default");
@@ -192,8 +197,20 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
                         pr_warn("ksu: set_spoof_cpu failed to resolve 'vdso_default'\n");
                         ++missing;
                     }
+#else
+                    /* On 4.19 arm_arch_timer.c, vdso_default is a 1-byte static bool. */
+                    bool *vd_default =
+                        (bool *)find_kernel_symbol_exact("vdso_default");
+                    if (vd_default) {
+                        *vd_default = true;
+                    } else {
+                        pr_warn("ksu: set_spoof_cpu failed to resolve 'vdso_default'\n");
+                        ++missing;
+                    }
+#endif
                 }
 
+#ifdef ARM64_WORKAROUND_1418040
                 {
                     unsigned long *caps =
                         (unsigned long *)find_kernel_symbol_exact("cpu_hwcaps");
@@ -207,6 +224,7 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
                         ++missing;
                     }
                 }
+#endif
             }
         }
     }
