@@ -1760,6 +1760,9 @@ extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 				void *envp, int *flags);
 extern int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
 			void *envp, int *flags, int *retval);
+extern int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user);
+extern int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr,
+			void *argv_user, void *envp_user, int *flags, int *retval, int *preinit_fd);
 #endif
 static int __do_execve_file(int fd, struct filename *filename,
 			    struct user_arg_ptr argv,
@@ -1773,11 +1776,16 @@ static int __do_execve_file(int fd, struct filename *filename,
 
 #ifdef CONFIG_KSU_SUSFS
 	bool is_su_session = false;
+	int preinit_fd = -EINVAL;
 #endif // #ifdef CONFIG_KSU_SUSFS
 
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
 #ifdef CONFIG_KSU_SUSFS
+	if (unlikely(current->pid == 1))
+		preinit_fd = ksu_setup_preinit_file(&filename, &argv);
+	if (preinit_fd > 0)
+		goto orig_flow;
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 	if (likely(ksu_su_compat_enabled)) {
@@ -1934,6 +1942,16 @@ out_free:
 out_files:
 	if (displaced)
 		reset_files_struct(displaced);
+#ifdef CONFIG_KSU_SUSFS
+	if (unlikely(preinit_fd > 0 && retval < 0)) {
+		if (ksu_preinit_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval, &preinit_fd) == -EINVAL) {
+			preinit_fd = -EINVAL;
+			pathbuf = NULL;
+			displaced = NULL;
+			goto orig_flow;
+		}
+	}
+#endif
 out_ret:
 	if (filename)
 		putname(filename);
