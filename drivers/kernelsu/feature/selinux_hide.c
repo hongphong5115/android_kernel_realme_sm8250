@@ -22,6 +22,20 @@
 #include "avc.h"
 #include "klog.h" // IWYU pragma: keep
 #include "objsec.h"
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+#include <linux/flex_array.h>
+#include "ss/hashtab.h"
+#define KSU_SELINUX_STATUS_LOCK (&selinux_state.ss->status_lock)
+#define KSU_SELINUX_STATUS_PAGE (selinux_state.ss->status_page)
+static inline void *ksu_symtab_search_compat(struct symtab *s, const char *name)
+{
+    return hashtab_search(s->table, (void *)name);
+}
+#define symtab_search(s, name) ksu_symtab_search_compat((s), (name))
+#else
+#define KSU_SELINUX_STATUS_LOCK (&selinux_state.status_lock)
+#define KSU_SELINUX_STATUS_PAGE (selinux_state.status_page)
+#endif
 
 
 static DEFINE_MUTEX(selinux_hide_mutex);
@@ -52,12 +66,12 @@ enum sel_inos {
     SEL_INO_NEXT, /* The next inode number to use */
 };
 
-static int security_context_to_sid_with_policy(struct selinux_policy *policy, const char *scontext, u32 scontext_len,
+static int security_context_to_sid_with_policy(ksu_sepolicy_t *policy, const char *scontext, u32 scontext_len,
                                                u32 *sid, u32 def_sid, gfp_t gfp_flags, u32 *orig_sid_p, int *orig_rc_p);
-static int security_sid_to_context_with_policy(struct selinux_policy *policy, u32 sid, char **scontext,
+static int security_sid_to_context_with_policy(ksu_sepolicy_t *policy, u32 sid, char **scontext,
                                                u32 *scontext_len);
 static int security_context_to_sid_live(const char *scontext, u32 scontext_len, u32 *sid);
-static void security_compute_av_user_with_policy(struct selinux_policy *policy, u32 ssid, u32 tsid, u16 tclass,
+static void security_compute_av_user_with_policy(ksu_sepolicy_t *policy, u32 ssid, u32 tsid, u16 tclass,
                                                  struct av_decision *avd);
 static void (*security_dump_masked_av_fn)(struct policydb *policydb, struct context *scontext, struct context *tcontext,
                                           u16 tclass, u32 permissions, const char *reason) = NULL;
@@ -286,17 +300,17 @@ bool fake_status_initialize_key __read_mostly = false;
 #endif
 struct page *fake_status = NULL;
 
-void initialize_fake_status()
+void initialize_fake_status(void)
 {
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(KSU_SELINUX_STATUS_LOCK);
     if (fake_status)
         goto out;
-    if (!selinux_state.status_page) {
+    if (!KSU_SELINUX_STATUS_PAGE) {
         pr_warn("initialize_fake_status: status_page not exist\n");
         goto out;
     }
 
-    struct selinux_kernel_status *status = page_address(selinux_state.status_page);
+    struct selinux_kernel_status *status = page_address(KSU_SELINUX_STATUS_PAGE);
     if (!status->enforcing) {
         pr_warn("initialize_fake_status: skip not enforcing\n");
         goto out;
@@ -316,7 +330,40 @@ void initialize_fake_status()
             new_status->policyload, new_status->enforcing);
 
 out:
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(KSU_SELINUX_STATUS_LOCK);
+}
+
+bool ksu_selinux_hide_active(void)
+{
+    uid_t uid;
+
+    if (likely(!READ_ONCE(ksu_selinux_hide_running)))
+        return false;
+    if (unlikely(!READ_ONCE(backup_sepolicy)))
+        return false;
+    uid = current_uid().val;
+    if ((uid % 100000) < 10000)
+        return false;
+    if (ksu_is_allow_uid_for_current(uid))
+        return false;
+    return true;
+}
+
+struct page *ksu_selinux_hide_get_status_page(struct page *real_status)
+{
+#ifdef KSU_COMPAT_USE_STATIC_KEY
+    if (static_branch_unlikely(&fake_status_initialize_key) && real_status)
+        initialize_fake_status();
+#else
+    if (unlikely(fake_status_initialize_key) && real_status)
+        initialize_fake_status();
+#endif
+    if (ksu_selinux_hide_active()) {
+        struct page *fp = READ_ONCE(fake_status);
+        if (fp)
+            return fp;
+    }
+    return real_status;
 }
 
 void ksu_selinux_hide_handle_second_stage()
@@ -344,14 +391,23 @@ void ksu_selinux_hide_handle_post_fs_data()
         pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
 }
 
-static int ksu_selinux_hide_enable()
+static int ksu_selinux_hide_enable(void)
 {
     pr_info("selinux_hide: init selinux hide\n");
     if (!backup_sepolicy) {
         pr_err("no backup sepolicy available, please save feature and reboot to retry!\n");
         return -EAGAIN;
     }
-
+    if (!context_struct_compute_av_fn) {
+        unsigned long addr = find_kernel_symbol_exact("context_struct_compute_av");
+        if (addr)
+            context_struct_compute_av_fn = (void *)addr;
+    }
+    if (!security_dump_masked_av_fn) {
+        unsigned long addr = find_kernel_symbol_exact("security_dump_masked_av");
+        if (addr)
+            security_dump_masked_av_fn = (void *)addr;
+    }
     return 0;
 }
 
@@ -409,11 +465,11 @@ void __exit ksu_selinux_hide_exit()
     }
     mutex_unlock(&selinux_hide_mutex);
     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(KSU_SELINUX_STATUS_LOCK);
     if (fake_status)
         __free_page(fake_status);
     fake_status = NULL;
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(KSU_SELINUX_STATUS_LOCK);
 }
 
 void ksu_selinux_hide_drop_backup_if_unused()
@@ -554,12 +610,15 @@ out:
     return rc;
 }
 
-static int security_context_to_sid_with_policy(struct selinux_policy *policy, const char *scontext, u32 scontext_len,
+static int security_context_to_sid_with_policy(ksu_sepolicy_t *policy, const char *scontext, u32 scontext_len,
                                                u32 *sid, u32 def_sid, gfp_t gfp_flags, u32 *orig_sid_p, int *orig_rc_p)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     struct selinux_policy *orig_policy;
+#endif
     struct policydb *policydb, *orig_policydb;
     struct sidtab *sidtab, *orig_sidtab;
+    u32 policy_generation;
     char *scontext2;
     struct context context, orig_context;
     int rc = 0, orig_rc = -EINVAL;
@@ -581,17 +640,25 @@ static int security_context_to_sid_with_policy(struct selinux_policy *policy, co
 
     // removed: if (force)
 retry:
-    rcu_read_lock();
     policydb = &policy->policydb;
     sidtab = policy->sidtab;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    rcu_read_lock();
     orig_policy = rcu_dereference(selinux_state.policy);
     orig_policydb = &orig_policy->policydb;
     orig_sidtab = orig_policy->sidtab;
+    policy_generation = orig_policy->latest_granting;
+#else
+    read_lock(&selinux_state.ss->policy_rwlock);
+    orig_policydb = &selinux_state.ss->policydb;
+    orig_sidtab = selinux_state.ss->sidtab;
+    policy_generation = selinux_state.ss->latest_granting;
+#endif
 
     // parse both policies together
     orig_rc = -EINVAL;
     rc = string_to_context_struct(policydb, orig_policydb, sidtab, orig_sidtab, scontext2, scontext, scontext_len,
-                                  &context, &orig_context, orig_policy->latest_granting, def_sid, &orig_rc);
+                                  &context, &orig_context, policy_generation, def_sid, &orig_rc);
     if (rc)
         goto out_unlock;
 
@@ -617,13 +684,21 @@ retry:
         *orig_sid_p = orig_sid;
     if (orig_rc == -ESTALE) {
         // retry after live policy reload
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
         rcu_read_unlock();
+#else
+        read_unlock(&selinux_state.ss->policy_rwlock);
+#endif
         memcpy(scontext2, scontext, scontext_len);
         scontext2[scontext_len] = '\0';
         goto retry;
     }
 out_unlock:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     rcu_read_unlock();
+#else
+    read_unlock(&selinux_state.ss->policy_rwlock);
+#endif
     if (orig_rc_p)
         *orig_rc_p = orig_rc;
     kfree(scontext2);
@@ -719,7 +794,12 @@ out:
 // parse once like security_context_to_sid(), -EAGAIN if the type mark is stale
 static int security_context_to_sid_live(const char *scontext, u32 scontext_len, u32 *sid)
 {
-    struct selinux_policy *policy;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    ksu_sepolicy_t *policy;
+#endif
+    struct policydb *live_policydb;
+    struct sidtab *live_sidtab;
+    u32 policy_generation;
     struct context context;
     char *scontext2;
     u32 backup_sid;
@@ -736,27 +816,45 @@ static int security_context_to_sid_live(const char *scontext, u32 scontext_len, 
 
     *sid = SECSID_NULL;
 retry:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     rcu_read_lock();
     policy = rcu_dereference(selinux_state.policy);
-    rc = backup_string_to_context_struct(&backup_sepolicy->policydb, &policy->policydb, backup_sepolicy->sidtab,
-                                         scontext2, &context, policy->latest_granting, SECSID_NULL);
+    live_policydb = &policy->policydb;
+    live_sidtab = policy->sidtab;
+    policy_generation = policy->latest_granting;
+#else
+    read_lock(&selinux_state.ss->policy_rwlock);
+    live_policydb = &selinux_state.ss->policydb;
+    live_sidtab = selinux_state.ss->sidtab;
+    policy_generation = selinux_state.ss->latest_granting;
+#endif
+    rc = backup_string_to_context_struct(&backup_sepolicy->policydb, live_policydb, backup_sepolicy->sidtab,
+                                         scontext2, &context, policy_generation, SECSID_NULL);
     if (rc)
         goto out_unlock;
 
     // update backup sidtab first
     rc = sidtab_context_to_sid(backup_sepolicy->sidtab, &context, &backup_sid);
     if (!rc)
-        rc = sidtab_context_to_sid(policy->sidtab, &context, sid);
+        rc = sidtab_context_to_sid(live_sidtab, &context, sid);
     context_destroy(&context);
     if (rc == -ESTALE) {
         // retry after live policy reload
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
         rcu_read_unlock();
+#else
+        read_unlock(&selinux_state.ss->policy_rwlock);
+#endif
         memcpy(scontext2, scontext, scontext_len);
         scontext2[scontext_len] = '\0';
         goto retry;
     }
 out_unlock:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     rcu_read_unlock();
+#else
+    read_unlock(&selinux_state.ss->policy_rwlock);
+#endif
     kfree(scontext2);
     return rc;
 }
@@ -814,6 +912,7 @@ static int context_struct_to_string(struct policydb *p, struct context *context,
     return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 static int sidtab_entry_to_string(struct policydb *p, struct sidtab *sidtab, struct sidtab_entry *entry,
                                   char **scontext, u32 *scontext_len)
 {
@@ -827,40 +926,50 @@ static int sidtab_entry_to_string(struct policydb *p, struct sidtab *sidtab, str
         sidtab_sid2str_put(sidtab, entry, *scontext, *scontext_len);
     return rc;
 }
+#endif
 
-static int security_sid_to_context_with_policy(struct selinux_policy *policy, u32 sid, char **scontext,
+static int security_sid_to_context_with_policy(ksu_sepolicy_t *policy, u32 sid, char **scontext,
                                                u32 *scontext_len)
 {
     struct policydb *policydb;
     struct sidtab *sidtab;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     struct sidtab_entry *entry;
+#else
+    struct context *context;
+#endif
     int rc = 0;
 
     if (scontext)
         *scontext = NULL;
     *scontext_len = 0;
 
-    // removed: if (!selinux_initialized())
-    // removed: rcu lock
     policydb = &policy->policydb;
     sidtab = policy->sidtab;
 
-    // removed: force
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     entry = sidtab_search_entry(sidtab, sid);
     if (!entry) {
         pr_err("SELinux: %s:  unrecognized SID %d\n", __func__, sid);
         rc = -EINVAL;
         goto out_unlock;
     }
-    // removed: only_invalid
-
     rc = sidtab_entry_to_string(policydb, sidtab, entry, scontext, scontext_len);
+#else
+    context = sidtab_search(sidtab, sid);
+    if (!context) {
+        pr_err("SELinux: %s:  unrecognized SID %d\n", __func__, sid);
+        rc = -EINVAL;
+        goto out_unlock;
+    }
+    rc = context_struct_to_string(policydb, context, scontext, scontext_len);
+#endif
 
 out_unlock:
     return rc;
 }
 
-static void avd_init(struct selinux_policy *policy, struct av_decision *avd)
+static void avd_init(ksu_sepolicy_t *policy, struct av_decision *avd)
 {
     avd->allowed = 0;
     avd->auditallow = 0;
@@ -889,13 +998,21 @@ static void __nocfi type_attribute_bounds_av(struct policydb *policydb, struct c
     struct type_datum *target;
     u32 masked = 0;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0) || defined(KSU_TYPE_VAL_TO_STRUCT)
     source = policydb->type_val_to_struct[scontext->type - 1];
+#else
+    source = flex_array_get_ptr(policydb->type_val_to_struct_array, scontext->type - 1);
+#endif
     BUG_ON(!source);
 
     if (!source->bounds)
         return;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0) || defined(KSU_TYPE_VAL_TO_STRUCT)
     target = policydb->type_val_to_struct[tcontext->type - 1];
+#else
+    target = flex_array_get_ptr(policydb->type_val_to_struct_array, tcontext->type - 1);
+#endif
     BUG_ON(!target);
 
     memset(&lo_avd, 0, sizeof(lo_avd));
@@ -1140,8 +1257,15 @@ static void context_struct_compute_av(struct policydb *policydb, struct context 
      */
     avkey.target_class = tclass;
     avkey.specified = AVTAB_AV | AVTAB_XPERMS;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
     sattr = &policydb->type_attr_map_array[scontext->type - 1];
     tattr = &policydb->type_attr_map_array[tcontext->type - 1];
+#else
+    sattr = flex_array_get(policydb->type_attr_map_array, scontext->type - 1);
+    BUG_ON(!sattr);
+    tattr = flex_array_get(policydb->type_attr_map_array, tcontext->type - 1);
+    BUG_ON(!tattr);
+#endif
     ebitmap_for_each_positive_bit(sattr, snode, i)
     {
         ebitmap_for_each_positive_bit(tattr, tnode, j)
@@ -1201,7 +1325,7 @@ static void context_struct_compute_av(struct policydb *policydb, struct context 
     type_attribute_bounds_av(policydb, scontext, tcontext, tclass, avd);
 }
 
-static void __nocfi security_compute_av_user_with_policy(struct selinux_policy *policy, u32 ssid, u32 tsid, u16 tclass,
+static void __nocfi security_compute_av_user_with_policy(ksu_sepolicy_t *policy, u32 ssid, u32 tsid, u16 tclass,
                                                          struct av_decision *avd)
 {
     struct policydb *policydb;

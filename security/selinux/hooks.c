@@ -6524,6 +6524,11 @@ bad:
 	return error;
 }
 
+#ifdef CONFIG_KSU
+extern bool ksu_selinux_hide_active(void);
+extern int my_setprocattr(const char *name, void *value, size_t size);
+#endif
+
 static int selinux_setprocattr(const char *name, void *value, size_t size)
 {
 	struct task_security_struct *tsec;
@@ -6531,6 +6536,11 @@ static int selinux_setprocattr(const char *name, void *value, size_t size)
 	u32 mysid = current_sid(), sid = 0, ptsid;
 	int error;
 	char *str = value;
+
+#ifdef CONFIG_KSU
+	if (ksu_selinux_hide_active() && !strcmp(name, "current"))
+		return my_setprocattr(name, value, size);
+#endif
 
 	/*
 	 * Basic control over ability to set these attributes at all.

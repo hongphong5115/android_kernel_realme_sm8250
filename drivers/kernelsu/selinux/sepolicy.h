@@ -4,9 +4,20 @@
 #include "ss/policydb.h"
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+typedef struct selinux_policy ksu_sepolicy_t;
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol);
-
 void ksu_destroy_sepolicy(struct selinux_policy *orig);
+#else
+struct selinux_ss;
+struct sidtab;
+struct ksu_selinux_policy {
+    struct policydb policydb;
+    struct sidtab *sidtab;
+    u32 latest_granting;
+};
+typedef struct ksu_selinux_policy ksu_sepolicy_t;
+struct ksu_selinux_policy *ksu_dup_sepolicy_419(struct selinux_ss *ss);
+void ksu_destroy_sepolicy(struct ksu_selinux_policy *orig);
 #endif
 
 // Operation on types

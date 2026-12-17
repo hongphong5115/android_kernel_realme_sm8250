@@ -1,6 +1,8 @@
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 #define SELINUX_POLICY_INSTEAD_SELINUX_SS
 struct selinux_policy *backup_sepolicy;
+#else
+struct ksu_selinux_policy *backup_sepolicy;
 #endif
 
 #define ALL NULL
@@ -151,7 +153,6 @@ static int apply_kernelsu_rules_fn(void *ptr)
 
 void apply_kernelsu_rules(void)
 {
-    struct selinux_policy *pol, *old_pol;
     struct policydb *db;
 
     if (!getenforce()) {
@@ -159,6 +160,7 @@ void apply_kernelsu_rules(void)
     }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    struct selinux_policy *pol, *old_pol;
     mutex_lock(&selinux_state.policy_mutex);
 
     old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
@@ -211,6 +213,30 @@ out_unlock:
 
     cpumask_t old_mask;
     db = get_policydb();
+
+    /* Snapshot stock policydb + sidtab BEFORE KSU mutates live selinux_state.ss->policydb */
+    if (!backup_sepolicy && selinux_state.ss) {
+        struct ksu_selinux_policy *bp = ksu_dup_sepolicy_419(selinux_state.ss);
+        if (IS_ERR(bp)) {
+            pr_err("failed to create 4.19 backup sepolicy: %ld\n", PTR_ERR(bp));
+        } else {
+            bp->sidtab = kzalloc(sizeof(*bp->sidtab), GFP_KERNEL);
+            if (!bp->sidtab) {
+                pr_err("failed to alloc 4.19 backup sidtab\n");
+                ksu_destroy_sepolicy(bp);
+            } else if (sidtab_init(bp->sidtab) || policydb_load_isids(&bp->policydb, bp->sidtab)) {
+                pr_err("failed to init/load isids for 4.19 backup sepolicy\n");
+                sidtab_destroy(bp->sidtab);
+                kfree(bp->sidtab);
+                ksu_destroy_sepolicy(bp);
+            } else {
+                backup_sepolicy = bp;
+                if (db && !ksu_set_original_types(db, &backup_sepolicy->policydb, selinux_state.ss->latest_granting))
+                    pr_warn("failed to save original type metadata, use backup lookups\n");
+                pr_info("4.19 backup sepolicy success! latest_granting=%u\n", backup_sepolicy->latest_granting);
+            }
+        }
+    }
 
     rwlock_t *lock = ksu_get_policy_rwlock();
     if (!lock)

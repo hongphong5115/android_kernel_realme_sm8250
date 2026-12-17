@@ -70,7 +70,9 @@ static u32 ksu_original_types_generation;
 // symtab_search is introduced on 5.9.0:
 // https://elixir.bootlin.com/linux/v5.9-rc1/source/security/selinux/ss/symtab.h
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
+#ifndef symtab_search
 #define symtab_search(s, name) hashtab_search((s)->table, name)
+#endif
 #define symtab_insert(s, name, datum) hashtab_insert((s)->table, name, datum)
 #endif
 
@@ -1267,6 +1269,93 @@ out_free_policydb:
 out_free_data:
     kvfree(data);
 
+    return ERR_PTR(ret);
+}
+#else
+#include "ss/policydb.h"
+#include "ss/services.h"
+#include "ss/sidtab.h"
+
+void ksu_destroy_sepolicy(struct ksu_selinux_policy *pol)
+{
+    if (!pol)
+        return;
+    policydb_destroy(&pol->policydb);
+    kfree(pol);
+}
+
+struct ksu_selinux_policy *ksu_dup_sepolicy_419(struct selinux_ss *ss)
+{
+    int ret;
+    size_t buf_len, written_len;
+    struct ksu_selinux_policy *new_pol;
+    void *data = NULL;
+    struct policy_file fp;
+    u32 latest_granting;
+    int netlink_route, netlink_getneigh;
+
+    if (!ss)
+        return ERR_PTR(-EINVAL);
+
+    /* Read sizes under policy_rwlock, allocate OUTSIDE rwlock (never sleep in rwlock). */
+    read_lock(&ss->policy_rwlock);
+    buf_len = ss->policydb.len + (size_t)ss->policydb.p_types.nprim * (sizeof(u32) + sizeof(u64));
+    read_unlock(&ss->policy_rwlock);
+
+    data = vmalloc(buf_len);
+    if (!data) {
+        pr_err("sepolicy419: alloc policy buffer len %zu failed\n", buf_len);
+        return ERR_PTR(-ENOMEM);
+    }
+
+    fp.data = data;
+    fp.len = buf_len;
+
+    read_lock(&ss->policy_rwlock);
+    latest_granting = ss->latest_granting;
+    netlink_route = ss->policydb.android_netlink_route;
+    netlink_getneigh = ss->policydb.android_netlink_getneigh;
+    ret = policydb_write(&ss->policydb, &fp);
+    read_unlock(&ss->policy_rwlock);
+
+    if (ret) {
+        pr_err("sepolicy419: policydb_write failed: %d\n", ret);
+        goto out_free_data;
+    }
+
+    written_len = buf_len - fp.len;
+    {
+        static const size_t kConfigOff = 20;
+        if (written_len >= kConfigOff + sizeof(u32)) {
+            u32 *config_ptr = (u32 *)((unsigned long)data + kConfigOff);
+            if (netlink_route)
+                *config_ptr |= POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE;
+            if (netlink_getneigh)
+                *config_ptr |= POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH;
+        }
+    }
+
+    new_pol = kzalloc(sizeof(*new_pol), GFP_KERNEL);
+    if (!new_pol) {
+        ret = -ENOMEM;
+        goto out_free_data;
+    }
+    new_pol->latest_granting = latest_granting;
+
+    fp.data = data;
+    fp.len = written_len;
+    ret = policydb_read(&new_pol->policydb, &fp);
+    if (ret) {
+        pr_err("sepolicy419: policydb_read failed: %d\n", ret);
+        kfree(new_pol);
+        goto out_free_data;
+    }
+    new_pol->policydb.len = written_len;
+    kvfree(data);
+    return new_pol;
+
+out_free_data:
+    kvfree(data);
     return ERR_PTR(ret);
 }
 #endif
