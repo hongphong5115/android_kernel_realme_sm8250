@@ -790,6 +790,10 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
 	}
 }
 
+#ifdef CONFIG_KSU
+extern void ksu_avc_spoof_handle(u32 *tsid);
+#endif
+
 /* This is the slow part of avc audit with big stack footprint */
 noinline int slow_avc_audit(struct selinux_state *state,
 			    u32 ssid, u32 tsid, u16 tclass,
@@ -798,6 +802,10 @@ noinline int slow_avc_audit(struct selinux_state *state,
 {
 	struct common_audit_data stack_data;
 	struct selinux_audit_data sad;
+
+#ifdef CONFIG_KSU
+	ksu_avc_spoof_handle(&tsid);
+#endif
 
 #ifdef OPLUS_FEATURE_SELINUX_CONTROL_LOG
 	if (!is_avc_audit_enable())

@@ -40,6 +40,7 @@
 #include "feature/selinux_hide.h"
 #endif
 #include "feature/shell_su_adb_only.h"
+#include "feature/avc_spoof.h"
 #include "runtime/ksud.h"
 #include "sulog/event.h"
 #include "sulog/fd.h"
@@ -139,6 +140,7 @@ int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr,
 #endif
 #include "feature/shell_su_adb_only.c"
 #include "feature/mount_hide.c"
+#include "feature/avc_spoof.c"
 #include "runtime/ksud.c"
 
 #include "sulog/event.c"
@@ -214,6 +216,8 @@ int __init kernelsu_init(void)
     ksu_kernel_umount_init();
 
 	ksu_mount_hide_init();
+
+    ksu_avc_spoof_init();
 
     ksu_allowlist_init();
 
