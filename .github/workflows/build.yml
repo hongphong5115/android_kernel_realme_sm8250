@@ -12,7 +12,7 @@ on:
         description: "Output AnyKernel3 zip base name"
         type: string
         required: true
-        default: "realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157"
+        default: "realmeNeo2-rui4-sukisu-419-full-4.19.157"
   push:
     tags:
       - "v*"
@@ -51,6 +51,13 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             vendor/kona-perf_defconfig
+          make O=out ARCH=arm64 CC=clang LD=ld.lld \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            olddefconfig
+          # Install UAPI headers so KSU_PREINIT compiles its static aarch64 nolibc runner.elf
+          make O=out ARCH=arm64 headers_install || true
+          test -f out/usr/include/linux/unistd.h
           make -j"$(nproc)" O=out ARCH=arm64 CC=clang LD=ld.lld \
             AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
@@ -77,7 +84,7 @@ jobs:
 
       - name: Package Image-only AnyKernel3 zip
         env:
-          ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157' }}
+          ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-419-full-4.19.157' }}
         run: |
           mkdir -p dist
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
