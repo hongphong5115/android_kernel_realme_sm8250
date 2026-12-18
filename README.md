@@ -4,29 +4,34 @@ Custom Linux `4.19.157` kernel for **Realme GT Neo 2 (`RMX3370` / `SM8250`)** ru
 
 Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/realmeNeo2-toolkit`](https://github.com/hongphong5115/realmeNeo2-toolkit).
 
-## Branches & Tags
+## Branches & Releases
 
-| Branch | Tag / Release | Description |
+| Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r6`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r6) | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`) on `struct selinux_ss`, `KSU_PREINIT` early runner, 3 `cpu_spoof` 4.19 bug fixes, `avc_spoof` (ID `10003`), silent SUSFS log default, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0` |
-| `feat/sukisu-nova-susfs-nomount` *(default)* | [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm) | Stable stock-aligned kernel + SukiSU-Nova v3.0.0 + SUSFS `v2.4.0` + NoMount `v2.3.1` + KPM (`kpimg v0xe00`) |
+| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r6`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r6) *(Latest)* | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`), `KSU_PREINIT`, `cpu_spoof` 4.19 fixes, `avc_spoof` (ID `10003`), SUSFS `v2.4.0`, **NoMount `v2.4.0`** (protocol `24`), KPM (`kpimg v0xe00`), clean `/proc/kallsyms` (`0` leaks), 1:1 stock banner, and Auto-Disable AVB 2.0 in AnyKernel3 |
+| `feat/sukisu-nova-susfs-nomount` *(default)* | [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm) | Stable stock-aligned baseline + SukiSU-Nova v3.0.0 + SUSFS `v2.4.0` + NoMount `v2.3.1` + KPM (`kpimg v0xe00`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
 
 ## Verified Features (`feat/sukisu-nova-419-full`)
 
-- **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in; `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; identical `51.93 MiB` `Image` footprint (`71,286,784` bytes `boot.img`) to the stable `#5` baseline.
+- **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in (`0` runtime `.ko` dependencies); `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; compact `51.93 MiB` `Image` (`71,286,784` bytes `boot.img`).
+- **1:1 Stock `/proc/version` Banner (`scripts/mkcompile_h`):** Supports `KBUILD_BUILD_COMPILER` so `uname -a` and `/proc/version` match stock `RMX3370RU` byte-for-byte (`#1 SMP PREEMPT Mon Oct 14 18:50:16 CST 2024`) at compile time.
 - **Full 1:1 `selinux_hide` (Feature ID `4`) on Linux `4.19.157`:**
-  - `ksu_dup_sepolicy_419()` snapshots `policydb` + `sidtab` (`policydb_load_isids`) under `read_lock` discipline (zero sleep-in-atomic) before KernelSU mutates live policy.
-  - Captures frozen stock `fake_status` page (`sequence=0, enforcing=1`) and hooks `/sys/fs/selinux/{status,context,access}` and `/proc/self/attr/current` (`selinux_setprocattr`).
-  - Verified live: unprivileged app UIDs see frozen `sequence=0` and receive `EINVAL` for `u:r:ksu:s0` / `u:object_r:ksu_file:s0`, while stock contexts succeed and root retains full access.
+  - `ksu_dup_sepolicy_419()` snapshots `policydb` + `sidtab` (`policydb_load_isids`) under `read_lock` discipline before KernelSU mutates live policy, protected by `backup_sepolicy_rwsem` and `smp_store_release`/`smp_load_acquire`.
+  - Computes 4.19 `context_add_hash()` before every `sidtab_context_to_sid()`, freezes `status->sequence` / `latest_granting` (preserving `policyload > 0`), and hooks `/sys/fs/selinux/{status,context,access}`, `inode_setxattr`, and all 5 `selinux_setprocattr` branches (`current`, `exec`, `fscreate`, `keycreate`, `sockcreate`).
 - **`KSU_PREINIT` Early Runner on Linux `4.19.157`:**
-  - Embedded `15 KB` statically-linked `aarch64` `nolibc` `runner.elf` wired into `fs/exec.c` (`ksu_setup_preinit_file` + `ksu_preinit_handle_post_execveat` with fallback retry to `/system/bin/init`).
-  - Verified live in `dmesg`: `preinit: runner staged (15120 bytes)` -> `preinit: exec runner via /proc/self/fd/5`.
+  - Embedded `15 KB` statically-linked `aarch64` `nolibc` `runner.elf` wired into `fs/exec.c` with hardened fallback retry to `/system/bin/init` (`file = NULL` reset, `preinit_fd >= 0`, `NULL` filename guard, NUL-terminated path copy).
 - **SukiSU-Nova `6/6` Extensions & `8/8` Features Verified Live:**
-  - Extensions: `kpm` (`kpimg v0xe00`, `0` logcat errors), `cpu_spoof` (fixed 1-byte `bool *vdso_default`, removed bogus `ARM64_WORKAROUND_1418040=37` clash with `1542419`, fixed inverted 4.19 `vdso_data->clock_mode = 0`), `umount_paths`, `dynamic_manager`, `susfs`, `version_spoof`.
-  - Features: `su_compat`, `kernel_umount`, `sulog`, `adb_root`, `selinux_hide` (ID `4`), `shell_su_adb_only`, `mount_hide` (ID `16`), `avc_spoof` (ID `10003`).
-- **SUSFS `v2.4.0` (silent log default, runtime toggleable) & NoMount `v2.4.0` (`fs/nomount/`).**
+  - Extensions: `kpm` (`kpimg v0xe00`), `cpu_spoof` (fixed `bool *vdso_default`, `cpucaps` bit `37`, `clock_mode = 0`, and `< 5.3` `elf_hwcap` OOB guard), `umount_paths`, `dynamic_manager`, `susfs`, `version_spoof`.
+  - Features: `su_compat` (cred/sulog leak fixes), `kernel_umount`, `sulog`, `adb_root`, `selinux_hide` (ID `4`), `shell_su_adb_only`, `mount_hide` (ID `16`), `avc_spoof` (ID `10003`, atomic/softirq-safe SID lookup resolved in `cache_sid()`).
+- **SUSFS `v2.4.0` & NoMount `v2.4.0`:**
+  - SUSFS `v2.4.0` with silent log default (runtime toggleable) and `CMD_SUSFS_SET_SUS_PATH_UID_FILTER` + `pkg_observer.c`.
+  - NoMount `v2.4.0` (`fs/nomount/`, protocol version `24`, multipage payload batching, 4.19 `statx`/`getattr` detection).
+- **Clean `/proc/kallsyms` (`scripts/kallsyms.c`):**
+  - Explicit `ksu_kpm_keep[]` whitelist preserving the 5 KPM runtime API exports (`sukisu_kpm_bridge`, `sukisu_compact_find_symbol`, `sukisu_super_find_struct`, `sukisu_super_access`, `sukisu_super_container_of`), zero-collision namespace prefix + base hiding (`0` leaked KSU/SUSFS/NoMount symbols), and 4 core kernel symbols restored (`anon_inode_mnt`, `get_user_arg_ptr`, `filenametr_cmp`, `filenametr_hash`).
+- **Auto-Disable AVB 2.0 in AnyKernel3:**
+  - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
 ## Build Locally (Ubuntu 22.04 + ZyC Clang 10.0.1)
 
@@ -41,9 +46,15 @@ make O=out ARCH=arm64 CC=clang LD=ld.lld \
 # Required so KSU_PREINIT compiles runner.elf instead of falling back to -DKSU_NO_PREINIT
 make O=out ARCH=arm64 headers_install || true
 test -f out/usr/include/linux/unistd.h
+
+export KBUILD_BUILD_VERSION="1"
+export KBUILD_BUILD_TIMESTAMP="Mon Oct 14 18:50:16 CST 2024"
+export KBUILD_BUILD_USER="root"
+export KBUILD_BUILD_HOST="dg02-pool06-kvm9"
+export KBUILD_BUILD_COMPILER="clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"
+
 make -j$(nproc) O=out ARCH=arm64 CC=clang LD=ld.lld \
   AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-  CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
   Image
 ```
 
@@ -58,4 +69,4 @@ Package `oImage` into an **Image-only** AnyKernel3 zip (preserve stock `dtb` and
 
 ## GitHub Actions CI
 
-- Trigger **Build Realme GT Neo 2 (RMX3370) RUI 4.0 Kernel** from the **Actions** tab (`workflow_dispatch`) or push a `v*` tag to build (with `headers_install` + `KSU_PREINIT`), KPM-patch, package an Image-only AnyKernel3 zip, and publish a Release automatically.
+- Trigger **Build Realme GT Neo 2 (RMX3370) RUI 4.0 Kernel** from the **Actions** tab (`workflow_dispatch`) or push a `v*` tag to build (with `headers_install` + `KSU_PREINIT` + 1:1 stock banner), KPM-patch, package an Image-only AnyKernel3 zip (with Auto-Disable AVB 2.0), and publish a Release automatically.
