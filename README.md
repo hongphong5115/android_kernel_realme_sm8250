@@ -8,7 +8,7 @@ Companion flashing, EDL recovery, and sensor fix toolkit: [`hongphong5115/realme
 
 | Branch | Description |
 | :--- | :--- |
-| `feat/sukisu-nova-susfs-nomount` *(default)* | Stock-aligned kernel + **SukiSU-Nova v3.0.0** (vendored, 4.19 fixes + `cpu_spoof`) + **SUSFS v2.4.0** + **NoMount v2.3.1** + **KPM** (`kpimg v0xe00`) |
+| `feat/sukisu-nova-susfs-nomount` *(default)* | Stock-aligned kernel + **SukiSU-Nova v3.0.0** (vendored, 4.19 fixes + `cpu_spoof`) + **SUSFS v2.4.0** + **NoMount v2.4.0** + **KPM** (`kpimg v0xe00`) |
 | `feat/bitra-rui4-clean` | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | Upstream baseline source |
 
@@ -18,7 +18,7 @@ Companion flashing, EDL recovery, and sensor fix toolkit: [`hongphong5115/realme
 - **SukiSU-Nova v3.0.0 (`drivers/kernelsu/`):**
   - 6/6 extensions supported on Android 13 / Linux 4.19: `kpm`, `cpu_spoof` (unlocked for 4.19 via `archdata.vdso_direct`), `umount_paths`, `dynamic_manager`, `susfs`, `version_spoof`.
 - **SUSFS v2.4.0:** Full inline hook integration adapted for Linux 4.19 (`fs/namespace.c`, `fs/notify/fdinfo.c`, `ksu_su_compat_enabled` boolean guard).
-- **NoMount v2.3.1 (`fs/nomount/`):** VFS path redirection subsystem built-in.
+- **NoMount v2.4.0 (`fs/nomount/`):** VFS path redirection subsystem built-in.
 - **KPM Support (`kpimg v0xe00`):** Verified via `kptools-linux` + `kpimg` from `SukiSU-Nova/SukiSU_patch`.
 
 ## Build Locally (Ubuntu 22.04 + ZyC Clang 10.0.1)
