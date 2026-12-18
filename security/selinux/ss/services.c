@@ -69,6 +69,9 @@
 #include "xfrm.h"
 #include "ebitmap.h"
 #include "audit.h"
+#ifdef CONFIG_KSU_SUSFS
+extern bool susfs_is_current_ksu_domain(void);
+#endif
 
 /* Policy capability names */
 const char *selinux_policycap_names[__POLICYDB_CAPABILITY_MAX] = {
@@ -2254,7 +2257,12 @@ int security_load_policy(struct selinux_state *state, void *data, size_t len)
 	oldmapping = state->ss->map.mapping;
 	state->ss->map.mapping = newmap.mapping;
 	state->ss->map.size = newmap.size;
-	seqno = ++state->ss->latest_granting;
+#ifdef CONFIG_KSU_SUSFS
+	if (susfs_is_current_ksu_domain())
+		seqno = state->ss->latest_granting;
+	else
+#endif
+		seqno = ++state->ss->latest_granting;
 	write_unlock_irq(&state->ss->policy_rwlock);
 
 	/* Free the old policydb and SID table. */
@@ -2934,7 +2942,12 @@ int security_set_bools(struct selinux_state *state, int len, int *values)
 			goto out;
 	}
 
-	seqno = ++state->ss->latest_granting;
+#ifdef CONFIG_KSU_SUSFS
+	if (susfs_is_current_ksu_domain())
+		seqno = state->ss->latest_granting;
+	else
+#endif
+		seqno = ++state->ss->latest_granting;
 	rc = 0;
 out:
 	write_unlock_irq(&state->ss->policy_rwlock);

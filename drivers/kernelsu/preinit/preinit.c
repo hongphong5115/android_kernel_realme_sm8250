@@ -117,6 +117,9 @@ int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *
     if (likely(!READ_ONCE(ksu_preinit_file)))
         return -EINVAL;
 
+    if (!filename_ptr || !*filename_ptr || !(*filename_ptr)->name)
+        return -EINVAL;
+
     if (strcmp((*filename_ptr)->name, INIT_PATH) || !is_selinux_setup(argv_user))
         return -EINVAL;
 
@@ -135,15 +138,14 @@ int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *
     fd_install(fd, file);
 
     len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
-    if (kern_path(fd_path, LOOKUP_FOLLOW, &path)) {
+    if (len <= 0 || len >= (int)sizeof(fd_path) || kern_path(fd_path, LOOKUP_FOLLOW, &path)) {
         pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
         ksu_close_fd_compat(fd);
         return -EINVAL;
     }
     path_put(&path);
 
-    memset((void*)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
-    memcpy((void*)(*filename_ptr)->name, (void*)fd_path, strlen(fd_path));
+    memcpy((void *)(*filename_ptr)->name, fd_path, len + 1);
 
     pr_info("preinit: exec runner via %s\n", fd_path);
     return fd;
@@ -153,10 +155,10 @@ int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr,
                  void *argv_user, void *envp_user,
                  int *flags, int *retval, int *preinit_fd)
 {
-    if (*retval && *preinit_fd > 0) {
+    if (*retval && *preinit_fd >= 0) {
         ksu_close_fd_compat(*preinit_fd);
-        memset((void*)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
-        memcpy((void*)(*filename_ptr)->name, INIT_PATH, strlen(INIT_PATH));
+        if (filename_ptr && *filename_ptr && (*filename_ptr)->name)
+            memcpy((void *)(*filename_ptr)->name, INIT_PATH, strlen(INIT_PATH) + 1);
         return -EINVAL;
     }
     return 0;

@@ -12,7 +12,7 @@ on:
         description: "Output AnyKernel3 zip base name"
         type: string
         required: true
-        default: "realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157"
+        default: "realmeNeo2-rui4-sukisu-419-full-4.19.157"
   push:
     tags:
       - "v*"
@@ -51,12 +51,22 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             vendor/kona-perf_defconfig
+          make O=out ARCH=arm64 CC=clang LD=ld.lld \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            olddefconfig
+          # Install UAPI headers so KSU_PREINIT compiles its static aarch64 nolibc runner.elf
+          make O=out ARCH=arm64 headers_install || true
+          test -f out/usr/include/linux/unistd.h
+          export KBUILD_BUILD_VERSION="1"
+          export KBUILD_BUILD_TIMESTAMP="Mon Oct 14 18:50:16 CST 2024"
+          export KBUILD_BUILD_USER="root"
+          export KBUILD_BUILD_HOST="dg02-pool06-kvm9"
+          export KBUILD_BUILD_COMPILER="clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"
           make -j"$(nproc)" O=out ARCH=arm64 CC=clang LD=ld.lld \
             AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            KBUILD_BUILD_USER=realmeNeo2 \
-            KBUILD_BUILD_HOST=github-actions \
             Image
           ls -lh out/arch/arm64/boot/Image
 
@@ -77,7 +87,7 @@ jobs:
 
       - name: Package Image-only AnyKernel3 zip
         env:
-          ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-susfs-nomount-kpm-4.19.157' }}
+          ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-419-full-4.19.157' }}
         run: |
           mkdir -p dist
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
@@ -86,7 +96,7 @@ jobs:
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
           properties() { '
-          kernel.string=Realme GT Neo 2 RUI4 SukiSU-Nova + SUSFS v2.4.0 + NoMount + KPM + CPU-Spoof
+          kernel.string=Realme GT Neo 2 RUI4 SukiSU-Nova + SUSFS v2.4.0 + NoMount v2.4.0 + KPM + Auto-AVB2
           do.devicecheck=0
           do.modules=0
           do.systemless=0
@@ -101,6 +111,52 @@ jobs:
           RAMDISK_COMPRESSION=auto;
           PATCH_VBMETA_FLAG=auto;
           . tools/ak3-core.sh;
+          disable_avb2_vbmeta() {
+            local part dev dir cand hdr magic cur new verify patched_list;
+            patched_list=" ";
+            hdr="$AKHOME/vbmeta_hdr.bin";
+            ui_print " " "Checking AVB 2.0 (vbmeta) status...";
+            for part in vbmeta vbmeta_system vbmeta_vendor; do
+              dev="";
+              for dir in /dev/block/bootdevice/by-name /dev/block/by-name; do
+                for cand in "$part$SLOT" "$part"; do
+                  if [ -e "$dir/$cand" ]; then
+                    dev="$dir/$cand";
+                    break 2;
+                  fi;
+                done;
+              done;
+              [ -n "$dev" ] || continue;
+              case "$patched_list" in *" $dev "*) continue ;; esac;
+              patched_list="$patched_list$dev ";
+              rm -f "$hdr" "$hdr.new";
+              dd if="$dev" of="$hdr" bs=4096 count=1 2>/dev/null || continue;
+              [ "$(wc -c < "$hdr" 2>/dev/null | tr -d ' \n\r\t')" = "4096" ] || continue;
+              magic=$(dd if="$hdr" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n\r\t');
+              [ "$magic" = "41564230" ] || { ui_print " - $part: skipped (not AVB0 header)"; continue; }
+              cur=$(dd if="$hdr" bs=1 skip=123 count=1 2>/dev/null | od -An -tu1 | tr -d ' \n\r\t');
+              [ -n "$cur" ] || continue;
+              if [ $((cur & 2)) -ne 0 ]; then
+                ui_print " - $part: AVB 2.0 already disabled (flags=0x0$cur)";
+                continue;
+              fi;
+              new=$((cur | 2));
+              dd if="$hdr" of="$hdr.new" bs=1 count=123 2>/dev/null || continue;
+              printf "\\$(printf '%03o' "$new")" >> "$hdr.new";
+              dd if="$hdr" bs=1 skip=124 count=3972 2>/dev/null >> "$hdr.new" || continue;
+              [ "$(wc -c < "$hdr.new" 2>/dev/null | tr -d ' \n\r\t')" = "4096" ] || continue;
+              dd if="$hdr.new" of="$dev" bs=4096 count=1 conv=notrunc 2>/dev/null || { ui_print " - $part: warning - write failed"; continue; };
+              sync;
+              verify=$(dd if="$dev" bs=1 skip=123 count=1 2>/dev/null | od -An -tu1 | tr -d ' \n\r\t');
+              if [ "$verify" = "$new" ]; then
+                ui_print " - $part: disabled AVB 2.0 (0x0$cur -> 0x0$verify)";
+              else
+                ui_print " - $part: warning - verify mismatch (got $verify)";
+              fi;
+            done;
+            rm -f "$hdr" "$hdr.new";
+          }
+          disable_avb2_vbmeta;
           dump_boot;
           write_boot;
           AKEOF
