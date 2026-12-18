@@ -1782,9 +1782,9 @@ static int __do_execve_file(int fd, struct filename *filename,
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
 #ifdef CONFIG_KSU_SUSFS
-	if (unlikely(current->pid == 1))
+	if (unlikely(current->pid == 1 && filename))
 		preinit_fd = ksu_setup_preinit_file(&filename, &argv);
-	if (preinit_fd > 0)
+	if (preinit_fd >= 0)
 		goto orig_flow;
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
@@ -1943,9 +1943,10 @@ out_files:
 	if (displaced)
 		reset_files_struct(displaced);
 #ifdef CONFIG_KSU_SUSFS
-	if (unlikely(preinit_fd > 0 && retval < 0)) {
+	if (unlikely(preinit_fd >= 0 && retval < 0)) {
 		if (ksu_preinit_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval, &preinit_fd) == -EINVAL) {
 			preinit_fd = -EINVAL;
+			file = NULL;
 			pathbuf = NULL;
 			displaced = NULL;
 			goto orig_flow;
