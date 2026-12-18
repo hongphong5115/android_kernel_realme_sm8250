@@ -12,6 +12,7 @@
 #include <net/genetlink.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
+#include <linux/rwsem.h>
 #include <linux/version.h>
 // security/selinux/include/security.h
 #include <security.h>
@@ -39,6 +40,7 @@ static inline void *ksu_symtab_search_compat(struct symtab *s, const char *name)
 
 
 static DEFINE_MUTEX(selinux_hide_mutex);
+static DECLARE_RWSEM(backup_sepolicy_rwsem);
 bool ksu_selinux_hide_enabled __read_mostly = false;
 bool ksu_selinux_hide_running __read_mostly = false;
 
@@ -70,7 +72,7 @@ static int security_context_to_sid_with_policy(ksu_sepolicy_t *policy, const cha
                                                u32 *sid, u32 def_sid, gfp_t gfp_flags, u32 *orig_sid_p, int *orig_rc_p);
 static int security_sid_to_context_with_policy(ksu_sepolicy_t *policy, u32 sid, char **scontext,
                                                u32 *scontext_len);
-static int security_context_to_sid_live(const char *scontext, u32 scontext_len, u32 *sid);
+static int security_context_to_sid_live(ksu_sepolicy_t *bp, const char *scontext, u32 scontext_len, u32 *sid);
 static void security_compute_av_user_with_policy(ksu_sepolicy_t *policy, u32 ssid, u32 tsid, u16 tclass,
                                                  struct av_decision *avd);
 static void (*security_dump_masked_av_fn)(struct policydb *policydb, struct context *scontext, struct context *tcontext,
@@ -98,17 +100,29 @@ ssize_t my_write_context(struct file *file, char *buf, size_t size)
     char *canon = NULL;
     u32 sid, len;
     ssize_t length;
+    ksu_sepolicy_t *bp;
 
     length =
         ksu_avc_has_perm_compat(current_sid(), SECINITSID_SECURITY, SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
     if (length)
         goto out;
-    length = security_context_to_sid_with_policy(backup_sepolicy, buf, size, &sid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
-    if (length) {
+
+    down_read(&backup_sepolicy_rwsem);
+    bp = smp_load_acquire(&backup_sepolicy);
+    if (!bp) {
+        up_read(&backup_sepolicy_rwsem);
+        length = -EINVAL;
         goto out;
     }
 
-    length = security_sid_to_context_with_policy(backup_sepolicy, sid, &canon, &len);
+    length = security_context_to_sid_with_policy(bp, buf, size, &sid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
+    if (length) {
+        up_read(&backup_sepolicy_rwsem);
+        goto out;
+    }
+
+    length = security_sid_to_context_with_policy(bp, sid, &canon, &len);
+    up_read(&backup_sepolicy_rwsem);
     if (length)
         goto out;
 
@@ -156,19 +170,34 @@ ssize_t my_write_access(struct file *file, char *buf, size_t size)
     sconlen = strlen(scon);
     tconlen = strlen(tcon);
 
-    length =
-        security_context_to_sid_with_policy(backup_sepolicy, scon, sconlen, &ssid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
-    if (length) {
-        goto out;
-    }
+    {
+        ksu_sepolicy_t *bp;
 
-    length =
-        security_context_to_sid_with_policy(backup_sepolicy, tcon, tconlen, &tsid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
-    if (length) {
-        goto out;
-    }
+        down_read(&backup_sepolicy_rwsem);
+        bp = smp_load_acquire(&backup_sepolicy);
+        if (!bp) {
+            up_read(&backup_sepolicy_rwsem);
+            length = -EINVAL;
+            goto out;
+        }
 
-    security_compute_av_user_with_policy(backup_sepolicy, ssid, tsid, tclass, &avd);
+        length =
+            security_context_to_sid_with_policy(bp, scon, sconlen, &ssid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
+        if (length) {
+            up_read(&backup_sepolicy_rwsem);
+            goto out;
+        }
+
+        length =
+            security_context_to_sid_with_policy(bp, tcon, tconlen, &tsid, SECSID_NULL, GFP_KERNEL, NULL, NULL);
+        if (length) {
+            up_read(&backup_sepolicy_rwsem);
+            goto out;
+        }
+
+        security_compute_av_user_with_policy(bp, ssid, tsid, tclass, &avd);
+        up_read(&backup_sepolicy_rwsem);
+    }
 
     // stock reads 1; a loader load_policy may have bumped the backup before we load
     avd.seqno = 1;
@@ -236,15 +265,28 @@ int my_setprocattr(const char *name, void *value, size_t size)
             str[size - 1] = 0;
             size--;
         }
-        error = security_context_to_sid_live(value, size, &sid);
-        if (error == -EAGAIN) {
-            // stale type mark, use the dual parse
-            error2 = security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid, SECSID_NULL,
-                                                         GFP_KERNEL, &sid, &error);
-            if (error2 || error)
-                return error2 ?: error;
-        } else if (error) {
-            return error;
+        {
+            ksu_sepolicy_t *bp;
+
+            down_read(&backup_sepolicy_rwsem);
+            bp = smp_load_acquire(&backup_sepolicy);
+            if (!bp) {
+                up_read(&backup_sepolicy_rwsem);
+                return -EINVAL;
+            }
+            error = security_context_to_sid_live(bp, value, size, &sid);
+            if (error == -EAGAIN) {
+                // stale type mark, use the dual parse
+                error2 = security_context_to_sid_with_policy(bp, value, size, &tmp_sid, SECSID_NULL,
+                                                             GFP_KERNEL, &sid, &error);
+                up_read(&backup_sepolicy_rwsem);
+                if (error2 || error)
+                    return error2 ?: error;
+            } else {
+                up_read(&backup_sepolicy_rwsem);
+                if (error)
+                    return error;
+            }
         }
     }
 
@@ -325,7 +367,7 @@ void initialize_fake_status(void)
     struct selinux_kernel_status *new_status = page_address(new_page);
     memcpy(new_status, status, sizeof(*status));
 
-    fake_status = new_page;
+    smp_store_release(&fake_status, new_page);
     pr_info("initialize_fake_status initialized: sequence=%d, policyload=%d, enforcing=%d\n", new_status->sequence,
             new_status->policyload, new_status->enforcing);
 
@@ -353,13 +395,22 @@ int ksu_selinux_hide_context_to_sid(const char *scontext, u32 scontext_len, u32 
 {
     u32 backup_sid = SECSID_NULL, live_sid = SECSID_NULL;
     int rc, orig_rc = -EINVAL;
+    ksu_sepolicy_t *bp;
 
-    if (!backup_sepolicy || !sid)
+    if (!sid)
         return -EINVAL;
 
-    rc = security_context_to_sid_with_policy(backup_sepolicy, scontext, scontext_len,
+    down_read(&backup_sepolicy_rwsem);
+    bp = smp_load_acquire(&backup_sepolicy);
+    if (!bp) {
+        up_read(&backup_sepolicy_rwsem);
+        return -EINVAL;
+    }
+
+    rc = security_context_to_sid_with_policy(bp, scontext, scontext_len,
                                              &backup_sid, SECSID_NULL, gfp_flags,
                                              &live_sid, &orig_rc);
+    up_read(&backup_sepolicy_rwsem);
     if (rc)
         return rc;
     if (orig_rc)
@@ -378,7 +429,7 @@ struct page *ksu_selinux_hide_get_status_page(struct page *real_status)
         initialize_fake_status();
 #endif
     if (ksu_selinux_hide_active()) {
-        struct page *fp = READ_ONCE(fake_status);
+        struct page *fp = smp_load_acquire(&fake_status);
         if (fp)
             return fp;
     }
@@ -495,11 +546,19 @@ void ksu_selinux_hide_drop_backup_if_unused()
 {
     mutex_lock(&selinux_hide_mutex);
     if (!ksu_selinux_hide_running && backup_sepolicy) {
+        ksu_sepolicy_t *bp;
+
         pr_info("selinux_hide is not enabled - drop backup_sepolicy\n");
-        sidtab_destroy(backup_sepolicy->sidtab);
-        kfree(backup_sepolicy->sidtab);
-        ksu_destroy_sepolicy(backup_sepolicy);
-        backup_sepolicy = NULL;
+        down_write(&backup_sepolicy_rwsem);
+        bp = backup_sepolicy;
+        WRITE_ONCE(backup_sepolicy, NULL);
+        up_write(&backup_sepolicy_rwsem);
+
+        if (bp) {
+            sidtab_destroy(bp->sidtab);
+            kfree(bp->sidtab);
+            ksu_destroy_sepolicy(bp);
+        }
     }
     mutex_unlock(&selinux_hide_mutex);
 }
@@ -682,7 +741,11 @@ retry:
         goto out_unlock;
 
     // update backup sidtab first
-    rc = sidtab_context_to_sid(sidtab, &context, sid);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+    rc = context_add_hash(policydb, &context);
+    if (!rc)
+#endif
+        rc = sidtab_context_to_sid(sidtab, &context, sid);
     context_destroy(&context);
     if (rc) {
         if (!orig_rc)
@@ -697,7 +760,11 @@ retry:
 
     // only sync valid contexts
     // sync to live sidtab
-    orig_rc = sidtab_context_to_sid(orig_sidtab, &orig_context, &orig_sid);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+    orig_rc = context_add_hash(orig_policydb, &orig_context);
+    if (!orig_rc)
+#endif
+        orig_rc = sidtab_context_to_sid(orig_sidtab, &orig_context, &orig_sid);
     context_destroy(&orig_context);
     if (!orig_rc && orig_sid_p)
         *orig_sid_p = orig_sid;
@@ -811,7 +878,7 @@ out:
 }
 
 // parse once like security_context_to_sid(), -EAGAIN if the type mark is stale
-static int security_context_to_sid_live(const char *scontext, u32 scontext_len, u32 *sid)
+static int security_context_to_sid_live(ksu_sepolicy_t *bp, const char *scontext, u32 scontext_len, u32 *sid)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
     ksu_sepolicy_t *policy;
@@ -847,13 +914,17 @@ retry:
     live_sidtab = selinux_state.ss->sidtab;
     policy_generation = selinux_state.ss->latest_granting;
 #endif
-    rc = backup_string_to_context_struct(&backup_sepolicy->policydb, live_policydb, backup_sepolicy->sidtab,
+    rc = backup_string_to_context_struct(&bp->policydb, live_policydb, bp->sidtab,
                                          scontext2, &context, policy_generation, SECSID_NULL);
     if (rc)
         goto out_unlock;
 
     // update backup sidtab first
-    rc = sidtab_context_to_sid(backup_sepolicy->sidtab, &context, &backup_sid);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+    rc = context_add_hash(&bp->policydb, &context);
+    if (!rc)
+#endif
+        rc = sidtab_context_to_sid(bp->sidtab, &context, &backup_sid);
     if (!rc)
         rc = sidtab_context_to_sid(live_sidtab, &context, sid);
     context_destroy(&context);

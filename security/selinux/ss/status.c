@@ -129,7 +129,8 @@ void selinux_status_update_policyload(struct selinux_state *state,
 #ifdef CONFIG_KSU_SUSFS
 		if (susfs_is_current_ksu_domain()) {
 			smp_wmb();
-			status->policyload = seqno;
+			if (seqno > 0)
+				status->policyload = seqno;
 			status->deny_unknown = !security_get_allow_unknown(state);
 			smp_wmb();
 			mutex_unlock(&state->ss->status_lock);

@@ -230,10 +230,10 @@ out_unlock:
                 kfree(bp->sidtab);
                 ksu_destroy_sepolicy(bp);
             } else {
-                backup_sepolicy = bp;
-                if (db && !ksu_set_original_types(db, &backup_sepolicy->policydb, selinux_state.ss->latest_granting))
+                if (db && !ksu_set_original_types(db, &bp->policydb, selinux_state.ss->latest_granting))
                     pr_warn("failed to save original type metadata, use backup lookups\n");
-                pr_info("4.19 backup sepolicy success! latest_granting=%u\n", backup_sepolicy->latest_granting);
+                smp_store_release(&backup_sepolicy, bp);
+                pr_info("4.19 backup sepolicy success! latest_granting=%u\n", bp->latest_granting);
             }
         }
     }
@@ -284,7 +284,7 @@ do_stop_machine:
 
 out_flush:
     smp_mb();
-    reset_avc_cache(0);
+    reset_avc_cache(selinux_state.ss ? selinux_state.ss->latest_granting : 0);
 #ifdef CONFIG_KSU_SUSFS
     susfs_set_batch_sid();
 #endif
@@ -805,7 +805,7 @@ out_done:
         goto out_free;
 
     smp_mb();
-    reset_avc_cache(0);
+    reset_avc_cache(selinux_state.ss ? selinux_state.ss->latest_granting : 0);
     ret = success_cmd_count;
 
 out_free:
