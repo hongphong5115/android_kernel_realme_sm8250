@@ -101,6 +101,11 @@
 #include "avc_ss.h"
 
 struct selinux_state selinux_state;
+#ifdef CONFIG_KSU
+extern bool ksu_selinux_hide_active(void);
+extern int my_setprocattr(const char *name, void *value, size_t size);
+extern int ksu_selinux_hide_context_to_sid(const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp_flags);
+#endif
 
 /* SECMARK reference count */
 static atomic_t selinux_secmark_refcount = ATOMIC_INIT(0);
@@ -3351,8 +3356,13 @@ static int selinux_inode_setxattr(struct dentry *dentry, const char *name,
 	if (rc)
 		return rc;
 
-	rc = security_context_to_sid(&selinux_state, value, size, &newsid,
-				     GFP_KERNEL);
+#ifdef CONFIG_KSU
+	if (ksu_selinux_hide_active())
+		rc = ksu_selinux_hide_context_to_sid(value, size, &newsid, GFP_KERNEL);
+	else
+#endif
+		rc = security_context_to_sid(&selinux_state, value, size, &newsid,
+					     GFP_KERNEL);
 	if (rc == -EINVAL) {
 		if (!has_cap_mac_admin(true)) {
 			struct audit_buffer *ab;
@@ -3426,8 +3436,15 @@ static void selinux_inode_post_setxattr(struct dentry *dentry, const char *name,
 		return;
 	}
 
-	rc = security_context_to_sid_force(&selinux_state, value, size,
-					   &newsid);
+#ifdef CONFIG_KSU
+	if (ksu_selinux_hide_active()) {
+		rc = ksu_selinux_hide_context_to_sid(value, size, &newsid, GFP_KERNEL);
+		if (rc == -EINVAL)
+			rc = security_context_to_sid_force(&selinux_state, value, size, &newsid);
+	} else
+#endif
+		rc = security_context_to_sid_force(&selinux_state, value, size,
+						   &newsid);
 	if (rc) {
 		pr_err("SELinux:  unable to map context to SID"
 		       "for (%s, %lu), rc=%d\n",
@@ -6524,10 +6541,7 @@ bad:
 	return error;
 }
 
-#ifdef CONFIG_KSU
-extern bool ksu_selinux_hide_active(void);
-extern int my_setprocattr(const char *name, void *value, size_t size);
-#endif
+
 
 static int selinux_setprocattr(const char *name, void *value, size_t size)
 {

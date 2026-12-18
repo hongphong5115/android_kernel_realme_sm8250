@@ -349,6 +349,25 @@ bool ksu_selinux_hide_active(void)
     return true;
 }
 
+int ksu_selinux_hide_context_to_sid(const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp_flags)
+{
+    u32 backup_sid = SECSID_NULL, live_sid = SECSID_NULL;
+    int rc, orig_rc = -EINVAL;
+
+    if (!backup_sepolicy || !sid)
+        return -EINVAL;
+
+    rc = security_context_to_sid_with_policy(backup_sepolicy, scontext, scontext_len,
+                                             &backup_sid, SECSID_NULL, gfp_flags,
+                                             &live_sid, &orig_rc);
+    if (rc)
+        return rc;
+    if (orig_rc)
+        return orig_rc;
+    *sid = live_sid;
+    return 0;
+}
+
 struct page *ksu_selinux_hide_get_status_page(struct page *real_status)
 {
 #ifdef KSU_COMPAT_USE_STATIC_KEY
