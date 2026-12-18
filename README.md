@@ -8,7 +8,7 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r5`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r5) | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`) on `struct selinux_ss`, `KSU_PREINIT` early runner, 3 `cpu_spoof` 4.19 bug fixes, `avc_spoof` (ID `10003`), silent SUSFS log default, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0` |
+| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r6`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r6) | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`) on `struct selinux_ss`, `KSU_PREINIT` early runner, 3 `cpu_spoof` 4.19 bug fixes, `avc_spoof` (ID `10003`), silent SUSFS log default, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0` |
 | `feat/sukisu-nova-susfs-nomount` *(default)* | [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm) | Stable stock-aligned kernel + SukiSU-Nova v3.0.0 + SUSFS `v2.4.0` + NoMount `v2.3.1` + KPM (`kpimg v0xe00`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
