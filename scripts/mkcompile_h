@@ -73,10 +73,14 @@ UTS_TRUNCATE="cut -b -$UTS_LEN"
   echo \#define LINUX_COMPILE_BY \"`echo $LINUX_COMPILE_BY | $UTS_TRUNCATE`\"
   echo \#define LINUX_COMPILE_HOST \"`echo $LINUX_COMPILE_HOST | $UTS_TRUNCATE`\"
 
-  CC_VERSION=$($CC -v 2>&1 | grep ' version ' | sed 's/[[:space:]]*$//')
-  LD_VERSION=$($LD -v | head -n1 | sed 's/(compatible with [^)]*)//' \
-		      | sed 's/[[:space:]]*$//')
-  printf '#define LINUX_COMPILER "%s"\n' "$CC_VERSION, $LD_VERSION"
+  if [ -z "$KBUILD_BUILD_COMPILER" ]; then
+    CC_VERSION=$($CC -v 2>&1 | grep ' version ' | sed 's/[[:space:]]*$//')
+    LD_VERSION=$($LD -v | head -n1 | sed 's/(compatible with [^)]*)//' \
+		        | sed 's/[[:space:]]*$//')
+    printf '#define LINUX_COMPILER "%s"\n' "$CC_VERSION, $LD_VERSION"
+  else
+    printf '#define LINUX_COMPILER "%s"\n' "$KBUILD_BUILD_COMPILER"
+  fi
 ) > .tmpcompile
 
 # Only replace the real compile.h if the new one is different,
@@ -88,7 +92,14 @@ UTS_TRUNCATE="cut -b -$UTS_LEN"
 # changed comment in the
 # first line.
 
-if [ -r $TARGET ] && \
+if [ -n "$KBUILD_BUILD_TIMESTAMP" ] || [ -n "$KBUILD_BUILD_VERSION" ]; then
+   if [ -r $TARGET ] && cmp -s $TARGET .tmpcompile; then
+      rm -f .tmpcompile
+   else
+      vecho "  UPD     $TARGET"
+      mv -f .tmpcompile $TARGET
+   fi
+elif [ -r $TARGET ] && \
       grep -v 'UTS_VERSION' $TARGET > .tmpver.1 && \
       grep -v 'UTS_VERSION' .tmpcompile > .tmpver.2 && \
       cmp -s .tmpver.1 .tmpver.2; then
