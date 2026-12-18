@@ -505,11 +505,11 @@ static int symbol_valid(struct sym_entry *s)
 
 	if (ksu_susfs_symbol_hide) {
 		const char * const *p;
-		bool keep = false;
+		int keep = 0;
 
 		for (p = ksu_kpm_keep; *p; p++) {
 			if (!strcmp(sym_name, *p)) {
-				keep = true;
+				keep = 1;
 				break;
 			}
 		}
