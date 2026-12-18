@@ -116,7 +116,9 @@ static int set_spoof_cpu(const struct ksu_set_spoof_cpu_cmd *cmd)
             (unsigned long *)find_kernel_symbol_exact("elf_hwcap");
         if (elf_hwcap_bitmap) {
             elf_hwcap_bitmap[0] = cmd->hwcap;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)
             elf_hwcap_bitmap[1] = cmd->hwcap2;
+#endif
         } else {
             pr_warn("ksu: set_spoof_cpu failed to resolve 'elf_hwcap'\n");
             ++missing;

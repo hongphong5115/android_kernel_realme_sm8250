@@ -172,6 +172,8 @@ void cache_sid(void)
     } else {
         pr_info("Cached ksu_file SID: %u\n", ksu_file_sid);
     }
+
+    ksu_avc_spoof_resolve_sids();
 }
 
 /*

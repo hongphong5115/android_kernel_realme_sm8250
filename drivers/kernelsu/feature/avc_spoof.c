@@ -1,5 +1,6 @@
 #include <linux/security.h>
 #include <linux/string.h>
+#include <security.h>
 
 #include "feature/avc_spoof.h"
 
@@ -8,40 +9,44 @@ static u32 ksu_sid;
 static u32 priv_app_sid;
 static bool ksu_avc_spoof_enabled = false;
 
-static void ksu_avc_spoof_resolve_sids(void)
+void ksu_avc_spoof_resolve_sids(void)
 {
     u32 tmp;
 
-    if (!priv_app_sid &&
-        security_secctx_to_secid("u:r:priv_app:s0", strlen("u:r:priv_app:s0"), &tmp) == 0 && tmp) {
+    if (!selinux_state.initialized)
+        return;
+
+    if (!READ_ONCE(priv_app_sid) &&
+        security_secctx_to_secid("u:r:priv_app:s0", strlen("u:r:priv_app:s0"), &tmp) == 0 &&
+        tmp && tmp != SECINITSID_KERNEL) {
         WRITE_ONCE(priv_app_sid, tmp);
     }
-    if (!su_sid &&
-        security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &tmp) == 0 && tmp) {
+    if (!READ_ONCE(su_sid) &&
+        security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &tmp) == 0 &&
+        tmp && tmp != SECINITSID_KERNEL) {
         WRITE_ONCE(su_sid, tmp);
     }
-    if (!ksu_sid &&
-        security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp) == 0 && tmp) {
+    if (!READ_ONCE(ksu_sid) &&
+        security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp) == 0 &&
+        tmp && tmp != SECINITSID_KERNEL) {
         WRITE_ONCE(ksu_sid, tmp);
     }
 }
 
 void ksu_avc_spoof_handle(u32 *tsid)
 {
-    u32 target;
+    u32 target, su, ksu;
 
     if (likely(!READ_ONCE(ksu_avc_spoof_enabled)) || !tsid)
         return;
 
     target = READ_ONCE(priv_app_sid);
-    if (unlikely(!target)) {
-        ksu_avc_spoof_resolve_sids();
-        target = READ_ONCE(priv_app_sid);
-        if (unlikely(!target))
-            return;
-    }
+    if (unlikely(!target))
+        return;
 
-    if ((su_sid && *tsid == su_sid) || (ksu_sid && *tsid == ksu_sid))
+    su = READ_ONCE(su_sid);
+    ksu = READ_ONCE(ksu_sid);
+    if ((su && *tsid == su) || (ksu && *tsid == ksu))
         *tsid = target;
 }
 

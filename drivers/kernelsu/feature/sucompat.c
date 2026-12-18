@@ -139,6 +139,7 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
     const char __user *argv_user_ptr = get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
     if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
         pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
+        ksu_sulog_emit_pending(pending_sucompat, -EINVAL, GFP_KERNEL);
         return -EINVAL;
     }
 
@@ -352,7 +353,7 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, voi
 {
 #ifdef CONFIG_KSU_FEATURE_ADBROOT
     int ret = 0;
-    if (current_uid().val != 1 && is_init(get_current_cred())) {
+    if (current_uid().val != 1 && is_init(current_cred())) {
         ret = ksu_adb_root_handle_execve_manual((*filename_ptr)->name, (struct user_arg_ptr *)envp);
         if (ret) {
             pr_err("adb root failed: %d\n", (int)ret);
