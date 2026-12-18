@@ -8,7 +8,7 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full) | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`) on `struct selinux_ss`, `KSU_PREINIT` early runner, 3 `cpu_spoof` 4.19 bug fixes, `avc_spoof` (ID `10003`), silent SUSFS log default, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.3.1` |
+| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r4`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r4) | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`) on `struct selinux_ss`, `KSU_PREINIT` early runner, 3 `cpu_spoof` 4.19 bug fixes, `avc_spoof` (ID `10003`), silent SUSFS log default, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0` |
 | `feat/sukisu-nova-susfs-nomount` *(default)* | [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm) | Stable stock-aligned kernel + SukiSU-Nova v3.0.0 + SUSFS `v2.4.0` + NoMount `v2.3.1` + KPM (`kpimg v0xe00`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
@@ -26,7 +26,7 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 - **SukiSU-Nova `6/6` Extensions & `8/8` Features Verified Live:**
   - Extensions: `kpm` (`kpimg v0xe00`, `0` logcat errors), `cpu_spoof` (fixed 1-byte `bool *vdso_default`, removed bogus `ARM64_WORKAROUND_1418040=37` clash with `1542419`, fixed inverted 4.19 `vdso_data->clock_mode = 0`), `umount_paths`, `dynamic_manager`, `susfs`, `version_spoof`.
   - Features: `su_compat`, `kernel_umount`, `sulog`, `adb_root`, `selinux_hide` (ID `4`), `shell_su_adb_only`, `mount_hide` (ID `16`), `avc_spoof` (ID `10003`).
-- **SUSFS `v2.4.0` (silent log default, runtime toggleable) & NoMount `v2.3.1` (`fs/nomount/`).**
+- **SUSFS `v2.4.0` (silent log default, runtime toggleable) & NoMount `v2.4.0` (`fs/nomount/`).**
 
 ## Build Locally (Ubuntu 22.04 + ZyC Clang 10.0.1)
 
