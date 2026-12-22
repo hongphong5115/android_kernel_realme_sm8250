@@ -8,14 +8,14 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r6`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r6) *(Latest)* | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`), `KSU_PREINIT`, `cpu_spoof` 4.19 fixes, `avc_spoof` (ID `10003`), SUSFS `v2.4.0`, **NoMount `v2.4.0`** (protocol `24`), KPM (`kpimg v0xe00`), clean `/proc/kallsyms` (`0` leaks), 1:1 stock banner, and Auto-Disable AVB 2.0 in AnyKernel3 |
+| `feat/sukisu-nova-419-full` | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) *(Latest)* | **Full 100% SukiSU-Nova Linux 4.19 backport:** Full 1:1 `selinux_hide` (ID `4`), `KSU_PREINIT`, `cpu_spoof` 4.19 fixes, `avc_spoof` (ID `10003`), SUSFS `v2.4.0`, **NoMount `v2.4.0`** (protocol `24`), KPM (`kpimg v0xe00`), clean `/proc/kallsyms` (`0` leaks), 1:1 stock banner, stock `SMEM_SENSOR` (`SOURCE_NUM=3`) sensor fix, and Image-only AnyKernel3 zip with Auto-Disable AVB 2.0 |
 | `feat/sukisu-nova-susfs-nomount` *(default)* | [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm) | Stable stock-aligned baseline + SukiSU-Nova v3.0.0 + SUSFS `v2.4.0` + NoMount `v2.3.1` + KPM (`kpimg v0xe00`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
 
 ## Verified Features (`feat/sukisu-nova-419-full`)
 
-- **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in (`0` runtime `.ko` dependencies); `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; compact `51.93 MiB` `Image` (`71,286,784` bytes `boot.img`).
+- **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in (`0` runtime `.ko` dependencies); `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; compact `51.93 MiB` `Image` (distributed as an Image-only AnyKernel3 `.zip` to preserve each ROM region's `dtb`/`ramdisk`).
 - **1:1 Stock `/proc/version` Banner (`scripts/mkcompile_h`):** Supports `KBUILD_BUILD_COMPILER` so `uname -a` and `/proc/version` match stock `RMX3370RU` byte-for-byte (`#1 SMP PREEMPT Mon Oct 14 18:50:16 CST 2024`) at compile time.
 - **Full 1:1 `selinux_hide` (Feature ID `4`) on Linux `4.19.157`:**
   - `ksu_dup_sepolicy_419()` snapshots `policydb` + `sidtab` (`policydb_load_isids`) under `read_lock` discipline before KernelSU mutates live policy, protected by `backup_sepolicy_rwsem` and `smp_store_release`/`smp_load_acquire`.
@@ -30,6 +30,8 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
   - NoMount `v2.4.0` (`fs/nomount/`, protocol version `24`, multipage payload batching, 4.19 `statx`/`getattr` detection).
 - **Clean `/proc/kallsyms` (`scripts/kallsyms.c`):**
   - Explicit `ksu_kpm_keep[]` whitelist preserving the 5 KPM runtime API exports (`sukisu_kpm_bridge`, `sukisu_compact_find_symbol`, `sukisu_super_find_struct`, `sukisu_super_access`, `sukisu_super_container_of`), zero-collision namespace prefix + base hiding (`0` leaked KSU/SUSFS/NoMount symbols), and 4 core kernel symbols restored (`anon_inode_mnt`, `get_user_arg_ptr`, `filenametr_cmp`, `filenametr_hash`).
+- **Stock RMX3370 SLPI Sensor Devinfo Parity (`drivers/soc/oplus/sensor/`):**
+  - Aligned `SOURCE_NUM` to `3` (`sizeof(struct sensor_info) = 6792` / `0x1a88`, matching stock RMX3370 `SMEM_SENSOR` allocation) with bounds-checked `g_chip_old` fallback so all 34 hardware sensors (Accelerometer, Gyroscope, Magnetometer/Compass, Ambient Light, Proximity, Rear Light) and `/proc/sensor/als_cali/*` initialize cleanly across all RMX3370 regions (CN/EU/RU/IN).
 - **Auto-Disable AVB 2.0 in AnyKernel3:**
   - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
