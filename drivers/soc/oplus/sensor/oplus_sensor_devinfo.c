@@ -725,7 +725,7 @@ static void oplus_sensor_parse_dts(struct platform_device *pdev)
 			}
 			rc = of_property_read_u32(ch_node, "sensor-index", &value);
 
-			if (rc || value >= SOURCE_NUM) {
+			if (rc || value >= (g_chip ? SOURCE_NUM : SOURCE_NUM - 1)) {
 				pr_info("parse sensor index failed!\n");
 				continue;
 			} else {
