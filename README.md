@@ -8,12 +8,13 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-susfs-nomount` *(default / stable)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) *(Latest)* | **Main stable release branch:** Full 100% SukiSU-Nova Linux 4.19 backport (`selinux_hide`, `KSU_PREINIT`, `cpu_spoof`, `avc_spoof`, `mount_hide`), SUSFS `v2.4.0`, **NoMount `v2.4.0`** (protocol `24`), KPM (`kpimg v0xe00`), clean `/proc/kallsyms` (`0` leaks), 1:1 stock banner, stock `SMEM_SENSOR` (`SOURCE_NUM=3`) sensor fix, and Image-only AnyKernel3 zip with Auto-Disable AVB 2.0 *(previous baseline tag: [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm))* |
+| `feat/sukisu-nova-susfs-nomount` *(default / stable)* | [`v4.19.157-rui4-sukisu-419-full-r8`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8) *(Latest)* | **Main stable release branch (`r8`):** Everything in `r7` (100% SukiSU-Nova 4.19 backport, SUSFS `v2.4.0`, NoMount `v2.4.0`, KPM `kpimg v0xe00`, clean `/proc/kallsyms`, 1:1 stock banner & `/proc/config.gz`, `34/34` SLPI sensors, Image-only Auto-AVB2 AnyKernel3) **+** overnight idle/Wi-Fi fix (`qcacld-3.0` `rx_wakelock_timeout=0`, `PANIC_ON_BUG=n`, IRQ-safe `boeffla_wl_blocker v1.1.0`), `WQ_POWER_EFFICIENT_DEFAULT`, `PM_WAKELOCKS_GC`, default TCP `BBR` + `CAKE`/`FQ_CODEL`/`IP_SET`/`WireGuard` + ARM64 NEON/`CRC32` CE, `MGLRU` enabled, debug/unused-LSM trim, and Stage 3 FS/BT/USB OTG expansion *(previous stable tag: [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7))* |
+| `feat/sukisu-nova-entropy-opt` *(merged into main)* | [`v4.19.157-rui4-sukisu-419-full-r8`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8) | Source branch for `r8` (merged into `feat/sukisu-nova-susfs-nomount` via PR #3; supersedes `r8-rc1`) |
 | `feat/sukisu-nova-419-full` *(dev)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) | Active development branch for new patches & testing prior to merging into `feat/sukisu-nova-susfs-nomount` (currently in sync with `r7`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
 
-## Verified Features (`feat/sukisu-nova-susfs-nomount` / `r7`)
+## Verified Core Features (`r7` Baseline)
 
 - **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in (`0` runtime `.ko` dependencies); `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; compact `51.93 MiB` `Image` (distributed as an Image-only AnyKernel3 `.zip` to preserve each ROM region's `dtb`/`ramdisk`).
 - **1:1 Stock `/proc/version` Banner (`scripts/mkcompile_h`):** Supports `KBUILD_BUILD_COMPILER` so `uname -a` and `/proc/version` match stock `RMX3370RU` byte-for-byte (`#1 SMP PREEMPT Mon Oct 14 18:50:16 CST 2024`) at compile time.
@@ -35,14 +36,36 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 - **Auto-Disable AVB 2.0 in AnyKernel3:**
   - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
+## New in `r8` (`feat/sukisu-nova-susfs-nomount` — Latest Stable)
+
+Built directly on top of `r7` (`7beeff4056ed`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof, `0` leaked `/proc/kallsyms`, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0`, or `34/34` SLPI sensors:
+
+- **Overnight Idle & Wi-Fi (`qcacld-3.0` + Power):**
+  - Default `CFG_DP_RX_WAKELOCK_TIMEOUT` lowered from `50 ms` → `0` and `PANIC_ON_BUG` / `WLAN_WARN_ON_ASSERT` disabled for graceful SSR recovery (`qca6390`).
+  - Added IRQ-safe **`boeffla_wl_blocker v1.1.0`** (`/sys/class/misc/boeffla_wakelock_blocker/`) defaulting to blocking `qcom_rx_wakelock` only (eliminates `Abort: Pending Wakeup Sources: qcom_rx_wakelock`; verified QCA6390 PCIe enters `MHI SUSPEND(6)` cleanly).
+  - Enabled `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y` and `CONFIG_PM_WAKELOCKS_GC=y`.
+- **Networking, VPN, QoS & ARM64 Hardware Crypto:**
+  - TCP Congestion Control: default **`bbr`** (+ `westwood`, `cubic`, `reno`); QoS **`CAKE`**, `FQ`, `FQ_CODEL`, `TBF`; **`IP_SET`** (all bitmap/hash/list types + `NETFILTER_XT_SET`), `NETFILTER_XT_TARGET_HL` (`TTL`/`HL`), `XDP_SOCKETS`, `XFRM_MIGRATE`.
+  - Built-in kernel **`WireGuard`** + ARM64 hardware crypto **`chacha20-neon`**, **`xchacha20-neon`**, **`poly1305-neon`**, **`crc32-arm64-ce`**, and **`crc32c-arm64-ce`** (all prioritized above generic software fallbacks).
+- **Memory, Debug & Unused-LSM Trim (`MGLRU`):**
+  - Enabled **`CONFIG_LRU_GEN_ENABLED=y`** (`MGLRU = 0x0003`, verified alongside `HYBRIDSWAP` + `zram0`).
+  - Disabled unused desktop LSMs (`CONFIG_SECURITY_SMACK`, `CONFIG_SECURITY_APPARMOR`), `CONFIG_SCHED_AUTOGROUP`, and debug overhead (`CONFIG_SLUB_DEBUG`, `CONFIG_KMALLOC_DEBUG`, `CONFIG_VMALLOC_DEBUG`, `CONFIG_DEBUG_LIST`, `CONFIG_SCHEDSTATS`) while explicitly preserving all `CGROUPS`/`AUDIT`/`SECURITYFS`/`SELINUX`/`OPLUS_HEALTHINFO`/`DEBUG_INFO` dependencies.
+- **Filesystems, Bluetooth & Peripherals:**
+  - Filesystems & compression: `ISO9660` (`JOLIET`, `ZISOFS`), `UDF`, `SquashFS` (`gzip`/`lz4`/`lzo`/`xz`/`zstd` + `xattr`), `CUSE` (`/dev/cuse`), `F2FS_FS_COMPRESSION` (`LZO`/`LZ4`/`ZSTD`), `CRYPTO_LZ4HC`, `RD_LZ4`, `USERFAULTFD`, `UNICODE`.
+  - Bluetooth & USB OTG: `BT_RFCOMM` (+ TTY), `BT_BNEP`, `BT_HIDP`; USB Serial `CH341`/`PL2303`, `USB_NET_RNDIS_HOST`, `USB_CONFIGFS_F_UAC1`, and extra HID gamepads/tablets (`Steam`, `Wacom`, `Wiimote`, `DragonRise`, `GreenAsia`, `PantherLord`).
+- **Known `4.19.157` + KPM / Qualcomm Guardrails (intentionally kept OFF):**
+  - `CONFIG_JUMP_LABEL=n` (collides with `kpimg` `tcp_init_sock` map anchor on Clang 10 + `RELR`), `CONFIG_SHADOW_CALL_STACK=n` (breaks ARM64 `x18` KPM ABI), `CONFIG_RANDOM_TRUST_BOOTLOADER=n` (conflicts with Qualcomm `drivers/soc/qcom/early_random.c` calling `add_hwgenerator_randomness()` twice in `setup_arch()` before kthreads exist).
+
 ## Build Locally (Ubuntu 22.04 + ZyC Clang 10.0.1)
 
 ```bash
 export PATH="$HOME/clang-10/bin:$PATH"
 make O=out ARCH=arm64 CC=clang LD=ld.lld \
+  AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
   CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
   vendor/kona-perf_defconfig
 make O=out ARCH=arm64 CC=clang LD=ld.lld \
+  AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
   CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
   olddefconfig
 # Required so KSU_PREINIT compiles runner.elf instead of falling back to -DKSU_NO_PREINIT
