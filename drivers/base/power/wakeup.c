@@ -32,7 +32,6 @@
 #endif /* OPLUS_FEATURE_POWERINFO_STANDBY */
 
 #include "power.h"
-#include "boeffla_wl_blocker.h"
 
 #include <linux/proc_fs.h>
 
@@ -601,7 +600,7 @@ void __pm_stay_awake(struct wakeup_source *ws)
 {
 	unsigned long flags;
 
-	if (!ws || boeffla_wl_is_blocked(ws))
+	if (!ws)
 		return;
 
 	spin_lock_irqsave(&ws->lock, flags);
@@ -793,7 +792,7 @@ void pm_wakeup_ws_event(struct wakeup_source *ws, unsigned int msec, bool hard)
 	unsigned long flags;
 	unsigned long expires;
 
-	if (!ws || boeffla_wl_is_blocked(ws))
+	if (!ws)
 		return;
 
 	spin_lock_irqsave(&ws->lock, flags);

@@ -16,7 +16,6 @@ on:
   push:
     tags:
       - "v*"
-      - "!*-rc*"
 
 permissions:
   contents: write
@@ -49,15 +48,13 @@ jobs:
         run: |
           export PATH="$HOME/clang-10/bin:$PATH"
           make O=out ARCH=arm64 CC=clang LD=ld.lld \
-            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            vendor/kona-perf_defconfig < /dev/null
+            vendor/kona-perf_defconfig
           make O=out ARCH=arm64 CC=clang LD=ld.lld \
-            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            olddefconfig < /dev/null
+            olddefconfig
           # Install UAPI headers so KSU_PREINIT compiles its static aarch64 nolibc runner.elf
           make O=out ARCH=arm64 headers_install || true
           test -f out/usr/include/linux/unistd.h
