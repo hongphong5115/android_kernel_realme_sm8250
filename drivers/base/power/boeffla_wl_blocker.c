@@ -28,24 +28,22 @@ static char list_wl_search[LENGTH_LIST_WL_SEARCH + 1] = {0};
 static bool wl_blocker_active;
 static bool wl_blocker_debug;
 
-static void build_search_string(char *list1, char *list2)
+static void build_search_string_locked(void)
 {
-	char tmp[LENGTH_LIST_WL_SEARCH + 1] = {0};
-	unsigned long flags;
 	size_t len = 0;
 
-	len += scnprintf(tmp + len, sizeof(tmp) - len, ";");
+	list_wl_search[0] = '\0';
+	len += scnprintf(list_wl_search + len, sizeof(list_wl_search) - len, ";");
 
-	if (list1 && list1[0] != '\0')
-		len += scnprintf(tmp + len, sizeof(tmp) - len, "%s;", list1);
+	if (list_wl_default[0] != '\0')
+		len += scnprintf(list_wl_search + len, sizeof(list_wl_search) - len,
+				 "%s;", list_wl_default);
 
-	if (list2 && list2[0] != '\0')
-		len += scnprintf(tmp + len, sizeof(tmp) - len, "%s;", list2);
+	if (list_wl[0] != '\0')
+		len += scnprintf(list_wl_search + len, sizeof(list_wl_search) - len,
+				 "%s;", list_wl);
 
-	write_lock_irqsave(&wl_blocker_lock, flags);
-	strlcpy(list_wl_search, tmp, sizeof(list_wl_search));
-	WRITE_ONCE(wl_blocker_active, strlen(list_wl_search) > 1);
-	write_unlock_irqrestore(&wl_blocker_lock, flags);
+	WRITE_ONCE(wl_blocker_active, len > 1);
 }
 
 bool boeffla_wl_is_blocked(const struct wakeup_source *ws)
@@ -110,9 +108,8 @@ static ssize_t wakelock_blocker_store(struct device *dev,
 
 	write_lock_irqsave(&wl_blocker_lock, flags);
 	strlcpy(list_wl, tmp, sizeof(list_wl));
+	build_search_string_locked();
 	write_unlock_irqrestore(&wl_blocker_lock, flags);
-
-	build_search_string(list_wl_default, list_wl);
 
 	return n;
 }
@@ -150,9 +147,8 @@ static ssize_t wakelock_blocker_default_store(struct device *dev,
 
 	write_lock_irqsave(&wl_blocker_lock, flags);
 	strlcpy(list_wl_default, tmp, sizeof(list_wl_default));
+	build_search_string_locked();
 	write_unlock_irqrestore(&wl_blocker_lock, flags);
-
-	build_search_string(list_wl_default, list_wl);
 
 	return n;
 }
@@ -160,12 +156,19 @@ static ssize_t wakelock_blocker_default_store(struct device *dev,
 static ssize_t debug_show(struct device *dev,
 			  struct device_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "debug status: %u\n\n"
-			 "user list: %s\n"
-			 "default list: %s\n"
-			 "active search: %s\n",
-			 READ_ONCE(wl_blocker_debug),
-			 list_wl, list_wl_default, list_wl_search);
+	unsigned long flags;
+	ssize_t ret;
+
+	read_lock_irqsave(&wl_blocker_lock, flags);
+	ret = scnprintf(buf, PAGE_SIZE, "debug status: %u\n\n"
+			"user list: %s\n"
+			"default list: %s\n"
+			"active search: %s\n",
+			READ_ONCE(wl_blocker_debug),
+			list_wl, list_wl_default, list_wl_search);
+	read_unlock_irqrestore(&wl_blocker_lock, flags);
+
+	return ret;
 }
 
 static ssize_t debug_store(struct device *dev,
@@ -218,9 +221,12 @@ static struct miscdevice boeffla_wl_blocker_control_device = {
 
 static int __init boeffla_wl_blocker_init(void)
 {
+	unsigned long flags;
 	int ret;
 
-	build_search_string(list_wl_default, list_wl);
+	write_lock_irqsave(&wl_blocker_lock, flags);
+	build_search_string_locked();
+	write_unlock_irqrestore(&wl_blocker_lock, flags);
 
 	ret = misc_register(&boeffla_wl_blocker_control_device);
 	if (ret) {
