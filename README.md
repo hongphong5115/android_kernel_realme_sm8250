@@ -8,13 +8,13 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-susfs-nomount` *(default / stable)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) *(Latest)* | **Main stable release branch:** Full 100% SukiSU-Nova Linux 4.19 backport (`selinux_hide`, `KSU_PREINIT`, `cpu_spoof`, `avc_spoof`, `mount_hide`), SUSFS `v2.4.0`, **NoMount `v2.4.0`** (protocol `24`), KPM (`kpimg v0xe00`), clean `/proc/kallsyms` (`0` leaks), 1:1 stock banner, stock `SMEM_SENSOR` (`SOURCE_NUM=3`) sensor fix, and Image-only AnyKernel3 zip with Auto-Disable AVB 2.0 *(previous baseline tag: [`v4.19.157-rui4-sukisu-kpm`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-kpm))* |
-| `feat/sukisu-nova-entropy-opt` *(pre-release / testing)* | [`v4.19.157-rui4-sukisu-419-full-r8-rc1`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8-rc1) *(Pre-release)* | **`r8-rc1` candidate (Draft PR -> main):** Overnight idle/Wi-Fi drain fix (`qcacld-3.0` `rx_wakelock_timeout=0` + `PANIC_ON_BUG=n` + IRQ-safe `boeffla_wl_blocker v1.1.0`), `WQ_POWER_EFFICIENT_DEFAULT`, `PM_WAKELOCKS_GC`, default TCP `BBR` + `CAKE`/`FQ_CODEL`/`IP_SET`/`WireGuard` + ARM64 NEON/`CRC32` CE, `MGLRU` enabled, debug/unused-LSM trim, and Stage 3 FS/BT/USB OTG expansion while preserving 100% `r7` stealth & KPM `v0xe00` |
+| `feat/sukisu-nova-susfs-nomount` *(default / stable)* | [`v4.19.157-rui4-sukisu-419-full-r8`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8) *(Latest)* | **Main stable release branch (`r8`):** Everything in `r7` (100% SukiSU-Nova 4.19 backport, SUSFS `v2.4.0`, NoMount `v2.4.0`, KPM `kpimg v0xe00`, clean `/proc/kallsyms`, 1:1 stock banner & `/proc/config.gz`, `34/34` SLPI sensors, Image-only Auto-AVB2 AnyKernel3) **+** overnight idle/Wi-Fi fix (`qcacld-3.0` `rx_wakelock_timeout=0`, `PANIC_ON_BUG=n`, IRQ-safe `boeffla_wl_blocker v1.1.0`), `WQ_POWER_EFFICIENT_DEFAULT`, `PM_WAKELOCKS_GC`, default TCP `BBR` + `CAKE`/`FQ_CODEL`/`IP_SET`/`WireGuard` + ARM64 NEON/`CRC32` CE, `MGLRU` enabled, debug/unused-LSM trim, and Stage 3 FS/BT/USB OTG expansion *(previous stable tag: [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7))* |
+| `feat/sukisu-nova-entropy-opt` *(merged into main)* | [`v4.19.157-rui4-sukisu-419-full-r8`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8) | Source branch for `r8` (merged into `feat/sukisu-nova-susfs-nomount` via PR #3; supersedes `r8-rc1`) |
 | `feat/sukisu-nova-419-full` *(dev)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) | Active development branch for new patches & testing prior to merging into `feat/sukisu-nova-susfs-nomount` (currently in sync with `r7`) |
 | `feat/bitra-rui4-clean` | [`v4.19.157-rui4-1to1-clean`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-1to1-clean) | Clean 1:1 stock-option-aligned kernel without root hooks (`vendor/kona-perf_defconfig` verified against stock `RMX3370RU` `/proc/config.gz`) |
 | `rui4.0` | — | Upstream baseline source |
 
-## Verified Features (`feat/sukisu-nova-susfs-nomount` / `r7`)
+## Verified Core Features (`r7` Baseline)
 
 - **1:1 Stock Option Alignment (`vendor/kona-perf_defconfig`):** Wi-Fi (`QCA_CLD_WLAN=y`), audio, and RMNET built-in (`0` runtime `.ko` dependencies); `CONFIG_LTO_NONE=y`; `CONFIG_OPLUS_UX_IM_FLAG=y`, `NET_ACT_BPF=y`, `NET_CLS_MATCHALL=y`; compact `51.93 MiB` `Image` (distributed as an Image-only AnyKernel3 `.zip` to preserve each ROM region's `dtb`/`ramdisk`).
 - **1:1 Stock `/proc/version` Banner (`scripts/mkcompile_h`):** Supports `KBUILD_BUILD_COMPILER` so `uname -a` and `/proc/version` match stock `RMX3370RU` byte-for-byte (`#1 SMP PREEMPT Mon Oct 14 18:50:16 CST 2024`) at compile time.
@@ -36,7 +36,7 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 - **Auto-Disable AVB 2.0 in AnyKernel3:**
   - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
-## New in `r8-rc1` (`feat/sukisu-nova-entropy-opt` — Pre-release)
+## New in `r8` (`feat/sukisu-nova-susfs-nomount` — Latest Stable)
 
 Built directly on top of `r7` (`7beeff4056ed`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof, `0` leaked `/proc/kallsyms`, KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0`, or `34/34` SLPI sensors:
 
