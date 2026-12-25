@@ -87,5 +87,15 @@ config OPLUS_CHARGER_WIRELESS_PEN
 	help
 	  Say Y to include support
 
+
+config FORCE_FAST_CHARGE
+	bool "Force USB SDP fast charge via /sys/kernel/fast_charge/"
+	default n
+	help
+	  Allows overriding the standard 500 mA USB SDP (PC USB) input current
+	  limit in OPLUS_CHG via /sys/kernel/fast_charge/force_fast_charge (0/1)
+	  and /sys/kernel/fast_charge/usb_current_ma (500..1500 mA, default 900).
+	  Hardware AICL and all OPLUS thermal/safety protections remain active.
+
 source "drivers/power/oplus/Kconfig"
 #endif

@@ -90,6 +90,14 @@
 #include "oplus_quirks.h"
 
 static struct oplus_chg_chip *g_charger_chip = NULL;
+#ifdef CONFIG_FORCE_FAST_CHARGE
+#define USB_FAST_CHARGE_MIN_MA	500
+#define USB_FAST_CHARGE_MAX_MA	1500
+#define USB_FAST_CHARGE_DEF_MA	900
+static int force_fast_charge = 1;
+static int usb_fast_charge_ma = USB_FAST_CHARGE_DEF_MA;
+#endif
+
 
 #define FLASH_SCREEN_CTRL_OTA		0X01
 #define FLASH_SCREEN_CTRL_DTSI	0X02
@@ -5636,6 +5644,13 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 		return;
 	case POWER_SUPPLY_TYPE_USB:
 		current_limit = chip->limits.input_current_usb_ma;
+#ifdef CONFIG_FORCE_FAST_CHARGE
+		if (READ_ONCE(force_fast_charge)) {
+			int fast_ma = READ_ONCE(usb_fast_charge_ma);
+			if (fast_ma > current_limit)
+				current_limit = fast_ma;
+		}
+#endif
 		break;
 	case POWER_SUPPLY_TYPE_USB_DCP:
 		current_limit = chip->limits.input_current_charger_ma;
@@ -14520,3 +14535,93 @@ int oplus_get_ccdetect_online(void) {
 	return online;
 }
 
+#ifdef CONFIG_FORCE_FAST_CHARGE
+static ssize_t force_fast_charge_show(struct kobject *kobj,
+				      struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(force_fast_charge));
+}
+
+static ssize_t force_fast_charge_store(struct kobject *kobj,
+				       struct kobj_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &val);
+	if (ret < 0 || val > 1)
+		return -EINVAL;
+
+	WRITE_ONCE(force_fast_charge, val ? 1 : 0);
+	if (g_charger_chip && g_charger_chip->charger_exist &&
+	    g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB)
+		oplus_chg_set_input_current_limit(g_charger_chip);
+
+	return count;
+}
+
+static ssize_t usb_current_ma_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(usb_fast_charge_ma));
+}
+
+static ssize_t usb_current_ma_store(struct kobject *kobj,
+				    struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &val);
+	if (ret < 0 || val < USB_FAST_CHARGE_MIN_MA || val > USB_FAST_CHARGE_MAX_MA)
+		return -EINVAL;
+
+	WRITE_ONCE(usb_fast_charge_ma, (int)val);
+	if (g_charger_chip && g_charger_chip->charger_exist &&
+	    g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+	    READ_ONCE(force_fast_charge))
+		oplus_chg_set_input_current_limit(g_charger_chip);
+
+	return count;
+}
+
+static struct kobj_attribute force_fast_charge_attr =
+	__ATTR(force_fast_charge, 0644, force_fast_charge_show, force_fast_charge_store);
+static struct kobj_attribute usb_current_ma_attr =
+	__ATTR(usb_current_ma, 0644, usb_current_ma_show, usb_current_ma_store);
+
+static struct attribute *fast_charge_attrs[] = {
+	&force_fast_charge_attr.attr,
+	&usb_current_ma_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group fast_charge_attr_group = {
+	.attrs = fast_charge_attrs,
+};
+
+static struct kobject *fast_charge_kobj;
+
+static int __init oplus_force_fast_charge_init(void)
+{
+	int ret;
+
+	fast_charge_kobj = kobject_create_and_add("fast_charge", kernel_kobj);
+	if (!fast_charge_kobj)
+		return -ENOMEM;
+
+	ret = sysfs_create_group(fast_charge_kobj, &fast_charge_attr_group);
+	if (ret) {
+		kobject_put(fast_charge_kobj);
+		fast_charge_kobj = NULL;
+		return ret;
+	}
+
+	pr_info("oplus_force_fast_charge: enabled=%d, usb_current_ma=%d\n",
+		force_fast_charge, usb_fast_charge_ma);
+	return 0;
+}
+late_initcall(oplus_force_fast_charge_init);
+#endif
