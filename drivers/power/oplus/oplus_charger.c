@@ -5657,7 +5657,13 @@ static void oplus_chg_set_charging_current(struct oplus_chg_chip *chip)
 			    chip->chg_ops->get_charger_subtype &&
 			    chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD) {
 				int pd_cap = oplus_fc_calc_pd_thermal_cap(chip, READ_ONCE(fc_pd_current_ma));
-				charging_current = pd_cap;
+				charging_current = min(pd_cap, OPLUS_FC_PD_FCC_MAX_MA);
+			} else if (chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+				   READ_ONCE(force_fast_charge)) {
+				int usb_fcc = (READ_ONCE(usb_fast_charge_ma) * 60) / 100;
+				usb_fcc = clamp(usb_fcc, 500, 1800);
+				if (usb_fcc > charging_current)
+					charging_current = usb_fcc;
 			}
 #endif
 			break;
@@ -5787,23 +5793,26 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 				if (current_limit > chip->limits.input_current_led_ma_high){
 					current_limit = chip->limits.input_current_led_ma_high;
 				}
-			} else if (chip->led_temp_status == LED_TEMP_STATUS__WARM) {
-				if (current_limit > chip->limits.input_current_led_ma_warm){
-					current_limit = chip->limits.input_current_led_ma_warm;
-				}
 			} else {
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-				if (!(chip->temperature < 390 &&
+				bool fc_cool_bypass = (chip->temperature < 390 &&
 				      ((chip->charger_type == POWER_SUPPLY_TYPE_USB &&
 				        READ_ONCE(force_fast_charge)) ||
 				       (READ_ONCE(fc_pd_enable) &&
 				        chip->chg_ops->get_charger_subtype &&
 				        chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD &&
-				        (chip->pd_chging || chip->charger_volt > 7500)))))
+				        (chip->pd_chging || chip->charger_volt > 7500))));
+				if (!fc_cool_bypass) {
 #endif
-				if (current_limit > chip->limits.input_current_led_ma_normal){
-					current_limit = chip->limits.input_current_led_ma_normal;
+					if (chip->led_temp_status == LED_TEMP_STATUS__WARM) {
+						if (current_limit > chip->limits.input_current_led_ma_warm)
+							current_limit = chip->limits.input_current_led_ma_warm;
+					} else if (current_limit > chip->limits.input_current_led_ma_normal) {
+						current_limit = chip->limits.input_current_led_ma_normal;
+					}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
 				}
+#endif
 			}
 			charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]LED STATUS CHANGED, IS ON\n");
 		}
@@ -11590,7 +11599,7 @@ static void oplus_chg_pdqc_to_normal(struct oplus_chg_chip *chip)
 		pdqc_9v = false;
 	}
 	if (chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD) {
-		if ((!oplus_fc_get_pd_enable() || chip->batt_volt > chip->limits.vbatt_pdqc_to_5v_thr || chip->cool_down_force_5v ||
+		if ((!oplus_fc_get_pd_enable() || chip->batt_volt > max(chip->limits.vbatt_pdqc_to_5v_thr, OPLUS_FC_PD_TO_5V_VBATT_MV) || chip->cool_down_force_5v ||
 				(chip->limits.tbatt_pdqc_to_5v_thr > 0 && chip->temperature > chip->limits.tbatt_pdqc_to_5v_thr)) && pdqc_9v == true) {
 			ret = chip->chg_ops->oplus_chg_pd_setup();
 			if (ret >= 0) {
@@ -14731,8 +14740,11 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 			if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
 				chip->chg_ops->charger_unsuspend();
 			if (chip->charger_exist && seen &&
-			    !oplus_vooc_get_fastchg_started() && chip->soc < 90) {
-				oplus_vooc_reset_mcu();
+			    !oplus_vooc_get_fastchg_started() &&
+			    ((chip->ui_soc > 0 ? chip->ui_soc : chip->soc) < 90)) {
+				msleep(50);
+				oplus_vooc_set_ap_clk_high();
+				oplus_vooc_switch_fast_chg();
 			}
 			oplus_chg_set_charging_current(chip);
 			oplus_chg_set_input_current_limit(chip);
@@ -14997,7 +15009,7 @@ static ssize_t status_show(struct kobject *kobj,
 		batt_curr_ma = chip->icharging;
 		batt_volt_mv = chip->batt_volt;
 		batt_temp = chip->temperature;
-		soc = chip->soc;
+		soc = (chip->ui_soc > 0) ? chip->ui_soc : chip->soc;
 		vooc_started = oplus_vooc_get_fastchg_started() ? 1 : 0;
 		vooc_curr = oplus_vooc_get_custom_chg_current_now();
 		/* Dual-cell (2S): pack voltage = batt_volt * vbatt_num; icharging < 0 while charging */

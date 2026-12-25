@@ -16745,7 +16745,8 @@ int oplus_chg_set_pd_config()
 		printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 3000, ret);
 	} else
 #endif
-	if (!pd_en || (chip->limits.vbatt_pdqc_to_5v_thr > 0 && chip->charger_volt > 7500 && chip->batt_volt > chip->limits.vbatt_pdqc_to_5v_thr)) {
+	if (!pd_en || (chip->limits.vbatt_pdqc_to_5v_thr > 0 && chip->charger_volt > 7500 &&
+		chip->batt_volt > max(chip->limits.vbatt_pdqc_to_5v_thr, OPLUS_FC_PD_TO_5V_VBATT_MV))) {
 		chip->chg_ops->input_current_write(500);
 		oplus_chg_suspend_charger();
 		oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%

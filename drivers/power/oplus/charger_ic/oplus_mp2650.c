@@ -812,7 +812,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	} else if (current_ma < 1500) {
         	i = i - 1; /*We use 1.2A here*/
         	goto aicl_end;
-	} else if (current_ma < 2000) {
+	} else if (current_ma < 1750) {
         	goto aicl_end;
 	}
 
@@ -824,6 +824,8 @@ int mp2650_input_current_limit_write(int current_ma)
     	if (chg_vol < sw_aicl_point) {
         	i = i - 3; //1.2
         	goto aicl_pre_step;
+    	} else if (current_ma < 2000) {
+        	goto aicl_end;
     	}
 
 	i = INPUT_CURRENT_LIMIT_INDEX_6; /* 2000 */

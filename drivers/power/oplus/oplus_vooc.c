@@ -1682,12 +1682,17 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			int lvl_cnt = (chip->vooc_current_lvl_cnt > 0) ?
 				      chip->vooc_current_lvl_cnt : ARRAY_SIZE(multistepCurrent);
 
+			int best_ma = 0, min_idx = 0;
 			for (idx = 0; idx < lvl_cnt; idx++) {
-				if (lvl_tbl[idx] <= user_ma)
+				if (lvl_tbl[idx] < lvl_tbl[min_idx])
+					min_idx = idx;
+				if (lvl_tbl[idx] <= user_ma && lvl_tbl[idx] >= best_ma) {
+					best_ma = lvl_tbl[idx];
 					user_lvl = idx + 1;
-				else
-					break;
+				}
 			}
+			if (user_lvl == 0 && lvl_cnt > 0)
+				user_lvl = min_idx + 1;
 			if (user_lvl > 0) {
 				ret_rst = oplus_vooc_get_smaller_battemp_cooldown(user_lvl, ret_info);
 				if (ret_rst > 0)
