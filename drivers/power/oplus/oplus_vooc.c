@@ -208,6 +208,7 @@ static void oplus_vooc_watchdog(struct timer_list *unused)
 	chip->fastchg_to_warm = false;
 	chip->fastchg_low_temp_full = false;
 	chip->btb_temp_over = false;
+	chip->vooc_chg_current_now = 0;
 	chip->fast_chg_type = FASTCHG_CHARGER_TYPE_UNKOWN;
 	charger_abnormal_log = CRITICAL_LOG_VOOC_WATCHDOG;
 	schedule_work(&chip->vooc_watchdog_work);
@@ -967,6 +968,7 @@ static void oplus_vooc_recv_errcode(struct oplus_vooc_chip *chip){
 	chip->fastchg_to_warm_full = false;
 	chip->fastchg_started = false;
 	chip->fastchg_to_warm = false;
+	chip->vooc_chg_current_now = 0;
 	oplus_chg_set_charger_type_unknown();
 	oplus_vooc_check_charger_out(chip);
 	chip->vops->eint_regist(chip);
@@ -1337,6 +1339,7 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 		chip->fastchg_to_warm = false;
 		chip->fastchg_ing = false;
 		chip->btb_temp_over = false;
+		chip->vooc_chg_current_now = 0;
 		chip->vops->eint_regist(chip);
 		oplus_chg_set_chargerid_switch_val(0);
 		chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
@@ -1375,8 +1378,25 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			chip->allow_reading = true;
 			chip->fastchg_started = false;
 			chip->fastchg_dummy_started = false;
+			chip->fastchg_to_normal = false;
+			chip->fastchg_to_warm_full = false;
+			chip->fastchg_to_warm = false;
 			chip->fastchg_ing = false;
+			chip->btb_temp_over = false;
+			chip->vooc_chg_current_now = 0;
+			chip->fast_chg_type = FASTCHG_CHARGER_TYPE_UNKOWN;
+			oplus_chg_set_chargerid_switch_val(0);
+			chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+			oplus_vooc_check_set_mcu_sleep();
+			oplus_vooc_del_watchdog_timer(chip);
+			oplus_vooc_cancel_bcc_work_exit_fastchg();
+			oplus_chg_clear_chargerid_info();
+			oplus_vooc_set_awake(chip, false);
+			chip->vops->eint_regist(chip);
 			oplus_fc_enforce_no_fallback();
+			oplus_vooc_battery_update();
+			oplus_chg_wake_update_work();
+			return;
 		} else if (oplus_vooc_get_fastchg_allow() == true) {
 			oplus_chg_set_input_current_without_aicl(1200);
 			if(oplus_chg_get_gauge_and_asic_status()){
@@ -1452,6 +1472,7 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			TRACK_MCU_VOOCPHY_FAST_ABSENT);
 		oplus_set_fg_i2c_err_occured(false);
 		chip->allow_reading = true;
+		chip->vooc_chg_current_now = 0;
 		if (chip->fastchg_dummy_started) {
 			chg_vol = oplus_chg_get_charger_voltage();
 			if (chg_vol >= 0 && chg_vol < 2000) {
@@ -1536,7 +1557,34 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 		oplus_vooc_battery_update();
 		ret_info = 0x2;
 	} else if (data == VOOC_NOTIFY_ALLOW_READING_IIC) {
-		if(chip->fastchg_allow && oplus_fc_get_superdart_enable()) {
+		if (!oplus_fc_get_superdart_enable()) {
+			chip->disable_adapter_output = true;
+			chip->allow_reading = true;
+			chip->fastchg_started = false;
+			chip->fastchg_dummy_started = false;
+			chip->fastchg_to_normal = false;
+			chip->fastchg_to_warm_full = false;
+			chip->fastchg_to_warm = false;
+			chip->fastchg_ing = false;
+			chip->btb_temp_over = false;
+			chip->vooc_chg_current_now = 0;
+			chip->fast_chg_type = FASTCHG_CHARGER_TYPE_UNKOWN;
+			oplus_chg_set_chargerid_switch_val(0);
+			chip->vops->set_switch_mode(chip, NORMAL_CHARGER_MODE);
+			oplus_vooc_check_set_mcu_sleep();
+			oplus_vooc_del_watchdog_timer(chip);
+			oplus_vooc_cancel_bcc_work_exit_fastchg();
+			oplus_chg_clear_chargerid_info();
+			oplus_vooc_set_awake(chip, false);
+			chip->vops->eint_regist(chip);
+			oplus_chg_disable_charge();
+			oplus_chg_suspend_charger();
+			oplus_fc_enforce_no_fallback();
+			oplus_vooc_battery_update();
+			oplus_chg_wake_update_work();
+			return;
+		}
+		if(chip->fastchg_allow) {
 			chip->detach_unexpectly = false;
 			chip->fastchg_ing = true;
 			chip->allow_reading = true;
@@ -1606,11 +1654,7 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			//mod_timer(&chip->watchdog, jiffies+msecs_to_jiffies(25000));
 			oplus_vooc_setup_watchdog_timer(chip, 25000);
 		oplus_vooc_set_bcc_curr_flag();
-		if (chip->disable_adapter_output == true || !oplus_fc_get_superdart_enable()) {
-			if (!oplus_fc_get_superdart_enable()) {
-				chip->disable_adapter_output = true;
-				oplus_fc_enforce_no_fallback();
-			}
+		if (chip->disable_adapter_output == true) {
 			ret_info = (chip->vooc_multistep_adjust_current_support
 				&& (!(chip->support_vooc_by_normal_charger_path
 				&& chip->fast_chg_type == CHARGER_SUBTYPE_FASTCHG_VOOC)))
@@ -1669,37 +1713,6 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			}
 		}
 
-		if (chip->vooc_multistep_adjust_current_support &&
-		    chip->disable_adapter_output == false &&
-		    chip->vooc_reply_mcu_bits == 7 &&
-		    oplus_fc_get_superdart_current_ma() > 0 &&
-		    !(chip->support_vooc_by_normal_charger_path &&
-		      chip->fast_chg_type == CHARGER_SUBTYPE_FASTCHG_VOOC)) {
-			int user_ma = oplus_fc_get_superdart_current_ma();
-			int user_lvl = 0, idx;
-			int *lvl_tbl = (chip->vooc_current_lvl_cnt > 0) ?
-				       chip->vooc_current_lvl : multistepCurrent;
-			int lvl_cnt = (chip->vooc_current_lvl_cnt > 0) ?
-				      chip->vooc_current_lvl_cnt : ARRAY_SIZE(multistepCurrent);
-
-			int best_ma = 0, min_idx = 0;
-			for (idx = 0; idx < lvl_cnt; idx++) {
-				if (lvl_tbl[idx] < lvl_tbl[min_idx])
-					min_idx = idx;
-				if (lvl_tbl[idx] <= user_ma && lvl_tbl[idx] >= best_ma) {
-					best_ma = lvl_tbl[idx];
-					user_lvl = idx + 1;
-				}
-			}
-			if (user_lvl == 0 && lvl_cnt > 0)
-				user_lvl = min_idx + 1;
-			if (user_lvl > 0) {
-				ret_rst = oplus_vooc_get_smaller_battemp_cooldown(user_lvl, ret_info);
-				if (ret_rst > 0)
-					ret_info = ret_rst;
-			}
-		}
-
 #ifdef OPLUS_CUSTOM_OP_DEF
 	if (chip->hiz_gnd_cable) {
 #endif
@@ -1730,6 +1743,42 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			}
 		} else {
 			pre_ret_info = ret_info;
+		}
+
+		/*
+		 * Apply user SuperDart current slider cap AFTER stock pre_ret_info
+		 * ratchet so stock thermal/high-SOC taper stays intact while the user
+		 * slider can freely move up or down within stock ceiling.
+		 */
+		if (chip->vooc_multistep_adjust_current_support &&
+		    chip->disable_adapter_output == false &&
+		    chip->vooc_reply_mcu_bits == 7 &&
+		    oplus_fc_get_superdart_current_ma() > 0 &&
+		    !(chip->support_vooc_by_normal_charger_path &&
+		      chip->fast_chg_type == CHARGER_SUBTYPE_FASTCHG_VOOC)) {
+			int user_ma = oplus_fc_get_superdart_current_ma();
+			int user_lvl = 0, idx;
+			int *lvl_tbl = (chip->vooc_current_lvl_cnt > 0) ?
+				       chip->vooc_current_lvl : multistepCurrent;
+			int lvl_cnt = (chip->vooc_current_lvl_cnt > 0) ?
+				      chip->vooc_current_lvl_cnt : ARRAY_SIZE(multistepCurrent);
+			int best_ma = 0, min_idx = 0;
+
+			for (idx = 0; idx < lvl_cnt; idx++) {
+				if (lvl_tbl[idx] < lvl_tbl[min_idx])
+					min_idx = idx;
+				if (lvl_tbl[idx] <= user_ma && lvl_tbl[idx] >= best_ma) {
+					best_ma = lvl_tbl[idx];
+					user_lvl = idx + 1;
+				}
+			}
+			if (user_lvl == 0 && lvl_cnt > 0)
+				user_lvl = min_idx + 1;
+			if (user_lvl > 0) {
+				ret_rst = oplus_vooc_get_smaller_battemp_cooldown(user_lvl, ret_info);
+				if (ret_rst > 0)
+					ret_info = ret_rst;
+			}
 		}
 
 		oplus_vooc_wake_bcc_work_when_fastchg();
@@ -2088,6 +2137,8 @@ out:
 #endif
 		oplus_vooc_set_awake(chip, false);
 	}
+	if (chip->fastchg_started == false)
+		chip->vooc_chg_current_now = 0;
 	if (chip->fastchg_started == false
 			&& chip->fastchg_dummy_started == false
 			&& chip->fastchg_to_normal == false
@@ -2702,6 +2753,7 @@ void oplus_vooc_reset_fastchg_after_usbout(void)
 	if (!g_vooc_chip) {
 		return;
 	} else {
+		g_vooc_chip->vooc_chg_current_now = 0;
 		g_vooc_chip->vops->reset_fastchg_after_usbout(g_vooc_chip);
 	}
 }
@@ -3190,14 +3242,17 @@ void oplus_vooc_turn_off_fastchg(void)
 	chip->fastchg_ing = false;
 	chip->btb_temp_over = false;
 	chip->fastchg_dummy_started = false;
+	chip->vooc_chg_current_now = 0;
 	chip->fast_chg_type = FASTCHG_CHARGER_TYPE_UNKOWN;
 
 	oplus_chg_clear_chargerid_info();
 	oplus_vooc_del_watchdog_timer(chip);
+	oplus_vooc_cancel_bcc_work_exit_fastchg();
 	oplus_chg_wake_update_work();
 	oplus_vooc_set_awake(chip, false);
 
-	if (oplus_chg_get_stop_chg() == 0) {
+	if (oplus_chg_get_stop_chg() == 0 || !oplus_fc_get_superdart_enable()) {
+		oplus_chg_disable_charge();
 		oplus_chg_suspend_charger();
 	} else {
 		oplus_chg_unsuspend_charger();
@@ -3395,7 +3450,7 @@ bool oplus_vooc_get_vooc_by_normal_path(void)
 
 int oplus_vooc_get_custom_chg_current_now(void)
 {
-	if (!g_vooc_chip)
+	if (!g_vooc_chip || !g_vooc_chip->fastchg_started)
 		return 0;
 	return g_vooc_chip->vooc_chg_current_now;
 }

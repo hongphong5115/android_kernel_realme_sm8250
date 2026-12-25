@@ -83,6 +83,7 @@ struct chip_mp2650 *charger_ic = NULL;
 int reg_access_allow = 0;
 int mp2650_reg = 0;
 static int aicl_result = 500;
+static DEFINE_MUTEX(mp2650_aicl_lock);
 void mp2650_wireless_set_mps_otg_en_val(int value);
 int mp2650_get_vbus_voltage(void);
 int mp2650_burst_mode_enable(bool enable);
@@ -664,6 +665,25 @@ int mp2650_input_current_limit_write(int current_ma)
 	if (atomic_read(&chip->charger_suspended) == 1) {
 		return 0;
 	}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		mp2650_suspend_charger();
+		return 0;
+	}
+#endif
+
+	mutex_lock(&mp2650_aicl_lock);
+	if (atomic_read(&chip->charger_suspended) == 1) {
+		rc = 0;
+		goto aicl_unlock;
+	}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		mp2650_suspend_charger();
+		rc = 0;
+		goto aicl_unlock;
+	}
+#endif
 
 	chg_vol = mp2650_get_charger_vol();
 	subtype = oplus_chip->chg_ops->get_charger_subtype();
@@ -798,7 +818,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	if (chg_vol < sw_aicl_point) {
         	i = i - 2; //We DO NOT use 1.2A here
         	goto aicl_pre_step;
-	} else if (current_ma < 1200) {
+	} else if (current_ma < 1500) {
         	goto aicl_end;
 	}
 
@@ -823,7 +843,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
     	chg_vol = mp2650_get_charger_vol();
     	if (chg_vol < sw_aicl_point) {
-        	i = i - 3; //1.2
+        	i = i - 1;
         	goto aicl_pre_step;
     	} else if (current_ma < 2000) {
         	goto aicl_end;
@@ -835,7 +855,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
     	chg_vol = mp2650_get_charger_vol();
     	if (chg_vol < sw_aicl_point) {
-        	i = i - 3; //1.5
+        	i = i - 1;
         	goto aicl_pre_step;
 	} else if (current_ma < 2200) {
         	goto aicl_end;
@@ -847,7 +867,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
 	chg_vol = mp2650_get_charger_vol();
 	if (chg_vol < sw_aicl_point) {
-		i = i - 3;
+		i = i - 1;
 		goto aicl_pre_step;
 	} else if (current_ma < 2500) {
 		goto aicl_end;
@@ -859,7 +879,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
 	chg_vol = mp2650_get_charger_vol();
 	if (chg_vol < sw_aicl_point) {
-		i = i - 3;
+		i = i - 1;
 		goto aicl_pre_step;
 	} else if (current_ma < 2750) {
 		goto aicl_end;
@@ -871,7 +891,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
 	chg_vol = mp2650_get_charger_vol();
 	if (chg_vol < sw_aicl_point) {
-		i = i - 3;
+		i = i - 1;
 		goto aicl_pre_step;
 	} else if (current_ma < 3000) {
 		goto aicl_end;
@@ -883,7 +903,7 @@ int mp2650_input_current_limit_write(int current_ma)
 	msleep(50);
 	chg_vol = mp2650_get_charger_vol();
 	if (chg_vol < sw_aicl_point) {
-		i = i - 3;
+		i = i - 1;
 		goto aicl_pre_step;
 	} else if (current_ma < 3300) {
 		goto aicl_end;
@@ -977,6 +997,8 @@ aicl_rerun:
 	}
 
 	mp2650_set_vindpm_vol(tmp_aicl_hw_point);
+aicl_unlock:
+	mutex_unlock(&mp2650_aicl_lock);
 	return rc;
 }
 
@@ -994,6 +1016,7 @@ int mp2650_charging_current_write_fast(int chg_cur)
 		return 0;
 	}
 
+	chg_cur = clamp(chg_cur, 0, 5000);
 	chg_err("set charge current = %d\n", chg_cur);
 
 	tmp = chg_cur - REG02_MP2650_CHARGE_CURRENT_SETTING_OFFSET;
@@ -1011,6 +1034,10 @@ int mp2650_charging_current_write_fast(int chg_cur)
  */
 int mp2650_chg_get_dyna_aicl_result(void)
 {
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+    if (oplus_fc_is_no_fallback_suspended())
+        return 0;
+#endif
     return aicl_result;
 }
 #endif /* CONFIG_OPLUS_SHORT_C_BATT_CHECK */
@@ -1569,6 +1596,7 @@ int mp2650_suspend_charger(void)
 	}
 	
 	mp2650_config_interface(REG08_MP2650_ADDRESS, REG08_MP2650_LEARN_EN_ENABLE, REG08_MP2650_LEARN_EN_MASK);
+	aicl_result = 0;
 
 	chg_err( " rc = %d\n", rc);
 	if (rc < 0) {
@@ -1785,6 +1813,14 @@ int mp2650_reset_charger(void)
 		if (rc < 0) {
 			chg_err("Couldn't mp2650_reset_charger  rc = %d\n", rc);
 		}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+		if (oplus_fc_is_no_fallback_suspended()) {
+			mp2650_config_interface(REG08_MP2650_ADDRESS,
+				REG08_MP2650_LEARN_EN_ENABLE | REG08_MP2650_CHG_EN_DISABLE,
+				REG08_MP2650_LEARN_EN_MASK | REG08_MP2650_CHG_EN_MASK);
+			aicl_result = 0;
+		}
+#endif
 		chip->probe_flag = false;
 		chg_err("HW reset chip->probe_flag = %d\n", chip->probe_flag);
 	} else {
@@ -1805,6 +1841,12 @@ int mp2650_reset_charger(void)
 		rc = mp2650_config_interface(REG05_MP2650_ADDRESS, 0x03, 0xFF);
 		rc = mp2650_config_interface(REG06_MP2650_ADDRESS, 0x5, 0xFF);
 		rc = mp2650_config_interface(REG07_MP2650_ADDRESS, 0x14, 0xFF);
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+		if (oplus_fc_is_no_fallback_suspended()) {
+			rc = mp2650_config_interface(REG08_MP2650_ADDRESS, 0x0E, 0xFF);
+			aicl_result = 0;
+		} else
+#endif
 		rc = mp2650_config_interface(REG08_MP2650_ADDRESS, 0x16, 0xFF);
 		rc = mp2650_config_interface(REG09_MP2650_ADDRESS, 0x4C, 0xFF);
 		rc = mp2650_config_interface(REG0A_MP2650_ADDRESS, 0x36, 0xFF);
@@ -1999,6 +2041,12 @@ int mp2650_disable_hiz(void)
 	if(atomic_read(&chip->charger_suspended) == 1) {
 		return 0;
 	}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		chg_err("superdart_no_fallback: blocked mp2650_disable_hiz\n");
+		return 0;
+	}
+#endif
 	
     rc = mp2650_config_interface(REG08_MP2650_ADDRESS, 
 		REG08_MP2650_LEARN_EN_DISABLE, REG08_MP2650_LEARN_EN_MASK);
@@ -2512,9 +2560,16 @@ int mp2650_hardware_init(void)
 
 	mp2650_other_registers_init();
 
-	mp2650_unsuspend_charger();
-
-	mp2650_enable_charging();
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		mp2650_disable_charging();
+		mp2650_suspend_charger();
+	} else
+#endif
+	{
+		mp2650_unsuspend_charger();
+		mp2650_enable_charging();
+	}
 
 	mp2650_set_wdt_timer(REG09_MP2650_WTD_TIMER_40S);
 
@@ -3208,8 +3263,14 @@ static int mp2650_suspend(struct i2c_client *client, pm_message_t mesg)
 
 static void mp2650_reset(struct i2c_client *client)
 {
+	struct chip_mp2650 *chip = charger_ic;
+
+	oplus_fc_shutdown();
 	mp2650_otg_disable();
-	mp2650_unsuspend_charger();
+	/* Always clear HIZ on shutdown/reboot even if superdart_no_fallback was active */
+	if (chip && atomic_read(&chip->charger_suspended) == 0)
+		mp2650_config_interface(REG08_MP2650_ADDRESS,
+			REG08_MP2650_LEARN_EN_DISABLE, REG08_MP2650_LEARN_EN_MASK);
 }
 
 

@@ -59,6 +59,7 @@
 //#include "../charger_ic/oplus_bq25882.h"
 #include "../gauge_ic/oplus_bq27541.h"
 #include "oplus_mp2650.h"
+#include <linux/oplus_custom_charge.h>
 
 #include "oplus_da9313.h"	//for WPC
 #include "op_charge.h"
@@ -7236,7 +7237,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 #ifdef OPLUS_CUSTOM_OP_DEF
 	if (g_oplus_chip->hiz_gnd_cable && !vbus_rising) {
 		ccdetect_level = gpio_get_value(chg->ccdetect_gpio);
-		if (!ccdetect_level && fastchging) {
+		if (!ccdetect_level && fastchging && oplus_fc_get_superdart_enable()) {
 			g_oplus_chip->icon_debounce = true;
 			g_oplus_chip->svooc_disconnect_count++;
 			g_oplus_chip->cool_down_bck = g_oplus_chip->cool_down;
@@ -8952,6 +8953,7 @@ static void oplus_ccdetect_work(struct work_struct *work)
 		oplus_ccdetect_enable();
 		oplus_wake_up_usbtemp_thread();
 	} else {
+		oplus_fc_notify_ccdetect_unplug();
 		oplus_chg_clear_abnormal_adapter_var();
 		if (oplus_ccdetect_get_power_role() != POWER_SUPPLY_TYPEC_PR_SINK
 				&& oplus_get_otg_switch_status() == false)
@@ -8980,6 +8982,19 @@ static void oplus_ccdetect_work(struct work_struct *work)
 
 	vote(chg->awake_votable, CCDETECT_VOTER, false, 0);
 }
+
+bool oplus_fc_is_ccdetect_inserted(void)
+{
+	struct smb_charger *chg;
+
+	if (!g_oplus_chip || !g_oplus_chip->pmic_spmi.smb5_chip)
+		return false;
+	if (!oplus_ccdetect_check_is_gpio(g_oplus_chip))
+		return false;
+	chg = &g_oplus_chip->pmic_spmi.smb5_chip->chg;
+	return gpio_get_value(chg->ccdetect_gpio) == 0;
+}
+EXPORT_SYMBOL(oplus_fc_is_ccdetect_inserted);
 
 void oplus_usbtemp_recover_work(struct work_struct *work)
 {
@@ -16706,7 +16721,6 @@ void oplus_set_flash_screen_ctrl_by_pcb_version(struct oplus_chg_chip *chip)
 	chg_err("flash_screen_ctrl_dtsi=%d\n", chip->flash_screen_ctrl_status);
 }
 #endif
-#include <linux/oplus_custom_charge.h>
 static int oplus_request_high_pd(int target_ma, int use_pps)
 {
 	int ret = -EINVAL;
@@ -16726,38 +16740,83 @@ int oplus_chg_set_pd_config()
 	struct oplus_chg_chip *chip = g_oplus_chip;
 	int cnt_pd_retry = 0, charger_volt = 0;
 	int pd_en, use_pps, target_ma;
+	int active_mode, active_vbus = 0, active_ibus = 0;
+	int to_5v_thr, to_9v_thr;
+	bool at_high_vbus;
 
 	if (!chip) {
 		return -1;
 	}
-	if(chip->pd_svooc){
+	if (chip->pd_svooc) {
 		return 0;
 	}
-	/*** wait 300ms for pd_active = true,then subtype = CHARGER_SUBTYPE_PD ****/
-	msleep(300);
+	active_mode = oplus_pdo_get_active_mode(&active_vbus, &active_ibus);
+	/*** wait 300ms for pd_active = true on initial 5V attach ****/
+	if (active_mode == OPLUS_PD_MODE_NONE || active_mode == OPLUS_PD_MODE_FIXED_5V)
+		msleep(300);
+
 	mutex_lock(&pd_select_pdo_v);
 	pd_en = oplus_fc_get_pd_enable();
 	use_pps = oplus_fc_get_pd_use_pps();
-	target_ma = oplus_fc_get_pd_current_ma();
+	target_ma = oplus_fc_get_pd_effective_current_ma();
+	active_mode = oplus_pdo_get_active_mode(&active_vbus, &active_ibus);
+	to_5v_thr = max(chip->limits.vbatt_pdqc_to_5v_thr, OPLUS_FC_PD_TO_5V_VBATT_MV);
+	to_9v_thr = max(chip->limits.vbatt_pdqc_to_9v_thr, OPLUS_FC_PD_TO_9V_VBATT_MV);
+	at_high_vbus = (chip->charger_volt > 7500 || active_mode >= OPLUS_PD_MODE_FIXED_9V);
 #ifdef OPLUS_CUSTOM_OP_DEF
 	if (chip->vbatt_num == 1) {
 		ret = oplus_pdo_select(5000, 3000);
 		printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 3000, ret);
 	} else
 #endif
-	if (!pd_en || (chip->limits.vbatt_pdqc_to_5v_thr > 0 && chip->charger_volt > 7500 &&
-		chip->batt_volt > max(chip->limits.vbatt_pdqc_to_5v_thr, OPLUS_FC_PD_TO_5V_VBATT_MV))) {
-		chip->chg_ops->input_current_write(500);
-		oplus_chg_suspend_charger();
-		oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%
-		ret = oplus_pdo_select(5000, min(target_ma, OPLUS_FC_PD_FIXED_MAX_MA));
-		printk(KERN_ERR "%s: force 5V pd_en=%d vbus[5000], ibus[%d], ret[%d]\n",
-		       __func__, pd_en, min(target_ma, OPLUS_FC_PD_FIXED_MAX_MA), ret);
-		msleep(300);
-		printk(KERN_ERR "%s: charger voltage=%d", __func__, usbtemp_get_charger_voltage_now());
-		oplus_chg_unsuspend_charger();
-	} else if (chip->batt_volt < chip->limits.vbatt_pdqc_to_9v_thr){
-		if(oplus_chg_get_voocphy_support() == AP_SINGLE_CP_VOOCPHY)
+	if (!pd_en || chip->cool_down_force_5v ||
+	    (to_5v_thr > 0 && chip->batt_volt > to_5v_thr)) {
+		if (at_high_vbus) {
+			int drop_ma = min(target_ma, OPLUS_FC_PD_FIXED_MAX_MA);
+
+			chip->chg_ops->input_current_write(500);
+			oplus_chg_suspend_charger();
+			oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%
+			for (cnt_pd_retry = 0; cnt_pd_retry < 3; cnt_pd_retry++) {
+				ret = oplus_pdo_select(5000, drop_ma);
+				if (!ret || ret != -EBUSY)
+					break;
+				msleep(100);
+			}
+			printk(KERN_ERR "%s: force 5V pd_en=%d vbus[5000], ibus[%d], ret[%d]\n",
+			       __func__, pd_en, drop_ma, ret);
+			msleep(300);
+			printk(KERN_ERR "%s: charger voltage=%d\n", __func__,
+			       usbtemp_get_charger_voltage_now());
+			oplus_chg_enable_burst_mode(true);
+			oplus_chg_unsuspend_charger();
+		} else {
+			oplus_pdo_stop_pps_keepalive();
+			ret = 0;
+		}
+	} else if ((to_5v_thr <= 0 || chip->batt_volt <= to_5v_thr) &&
+		   (chip->batt_volt < to_9v_thr || at_high_vbus)) {
+		/* Fast path 1: already Fixed 9V and no PPS upgrade requested/available */
+		if (active_mode == OPLUS_PD_MODE_FIXED_9V &&
+		    (!use_pps || !oplus_pdo_has_pps_cap(OPLUS_FC_PD_PPS_VBUS_MV))) {
+			ret = 0;
+			goto pd_unlock;
+		}
+		/* Fast path 2: already PPS 9.2V and PPS stays enabled — update RDO without cutout */
+		if (active_mode == OPLUS_PD_MODE_PPS && use_pps &&
+		    active_vbus == OPLUS_FC_PD_PPS_VBUS_MV) {
+			for (cnt_pd_retry = 0; cnt_pd_retry < 3; cnt_pd_retry++) {
+				ret = oplus_pdo_select_pps(OPLUS_FC_PD_PPS_VBUS_MV, target_ma);
+				if (!ret || ret != -EBUSY)
+					break;
+				msleep(100);
+			}
+			if (!ret)
+				goto pd_unlock;
+			cnt_pd_retry = 0;
+		}
+
+		if (oplus_chg_get_voocphy_support() == AP_SINGLE_CP_VOOCPHY)
 			oplus_voocphy_set_pdqc_config();
 		oplus_chg_suspend_charger();
 		oplus_chg_config_charger_vsys_threshold(0x02);//set Vsys Skip threshold 104%
@@ -16766,7 +16825,9 @@ int oplus_chg_set_pd_config()
 		charger_volt = usbtemp_get_charger_voltage_now();
 		printk(KERN_ERR "%s: pps=%d target_ma=%d ret[%d], charger_volt=%d\n",
 		       __func__, use_pps, target_ma, ret, charger_volt);
-		while ((charger_volt < 7500) && (cnt_pd_retry < 5)) {
+		while ((ret < 0 || charger_volt < 7500) && (cnt_pd_retry < 5)) {
+			if (ret == -ENOENT || ret == -ENODEV)
+				break;
 			msleep(150);
 			ret = oplus_request_high_pd(target_ma, use_pps);
 			msleep(50);
@@ -16776,8 +16837,13 @@ int oplus_chg_set_pd_config()
 			       __func__, use_pps, target_ma, ret, cnt_pd_retry, charger_volt);
 		}
 		msleep(300);
+		if (ret < 0 || charger_volt < 7500) {
+			oplus_chg_config_charger_vsys_threshold(0x03);
+			oplus_chg_enable_burst_mode(true);
+		}
 		oplus_chg_unsuspend_charger();
 	}
+pd_unlock:
 	mutex_unlock(&pd_select_pdo_v);
 	return ret;
 }
@@ -17635,6 +17701,7 @@ static void smb5_shutdown(struct platform_device *pdev)
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	int level = 0;
 #endif
+	oplus_fc_shutdown();
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	if (g_oplus_chip) {
 		oplus_vooc_reset_mcu();

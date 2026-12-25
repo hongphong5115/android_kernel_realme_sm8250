@@ -22,6 +22,7 @@
 #include <linux/extcon-provider.h>
 #include <linux/usb/typec.h>
 #include <linux/usb/usbpd.h>
+#include <linux/pm_wakeup.h>
 #include <linux/oplus_custom_charge.h>
 #include "usbpd.h"
 
@@ -417,6 +418,7 @@ struct usbpd {
 	int			requested_current;	/* mA */
 	bool			pd_connected;
 	bool			in_explicit_contract;
+	int			oplus_req_result;
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	bool			in_good_connect;
 #endif
@@ -1265,9 +1267,12 @@ static void phy_msg_received(struct usbpd *pd, enum pd_sop_type sop,
 		usbpd_dbg(&pd->dev, "usbpd_sm already running\n");
 }
 
+static void oplus_pdo_cancel_pps_keepalive_sync(void);
+
 static void phy_shutdown(struct usbpd *pd)
 {
 	usbpd_dbg(&pd->dev, "shutdown");
+	oplus_pdo_cancel_pps_keepalive_sync();
 
 	if (pd->vconn_enabled) {
 		regulator_disable(pd->vconn);
@@ -2669,6 +2674,8 @@ static void enter_state_hard_reset(struct usbpd *pd)
 				POWER_SUPPLY_PROP_PD_VOLTAGE_MIN, &val);
 	}
 
+	oplus_pdo_stop_pps_keepalive();
+	WRITE_ONCE(pd->oplus_req_result, -ECONNRESET);
 	pd_send_hard_reset(pd);
 	pd->in_explicit_contract = false;
 #ifdef OPLUS_FEATURE_CHG_BASIC
@@ -2901,6 +2908,7 @@ static void enter_state_snk_evaluate_capability(struct usbpd *pd)
 {
 	int ret;
 
+	oplus_pdo_stop_pps_keepalive();
 	pd->hard_reset_count = 0;
 
 	/* evaluate PDOs and select one */
@@ -2981,16 +2989,20 @@ static void handle_state_snk_select_capability(struct usbpd *pd,
 		pd->selected_pdo = pd->requested_pdo;
 	} else if (IS_CTRL(rx_msg, MSG_REJECT) ||
 			IS_CTRL(rx_msg, MSG_WAIT)) {
+		WRITE_ONCE(pd->oplus_req_result,
+			   IS_CTRL(rx_msg, MSG_WAIT) ? -EAGAIN : -EINVAL);
 		if (pd->in_explicit_contract)
 			usbpd_set_state(pd, PE_SNK_READY);
 		else
 			usbpd_set_state(pd,
 					PE_SNK_WAIT_FOR_CAPABILITIES);
 	} else if (rx_msg) {
+		WRITE_ONCE(pd->oplus_req_result, -EIO);
 		usbpd_err(&pd->dev, "Invalid response to sink request\n");
 		usbpd_set_state(pd, PE_SEND_SOFT_RESET);
 	} else {
 		/* timed out; go to hard reset */
+		WRITE_ONCE(pd->oplus_req_result, -ETIMEDOUT);
 		usbpd_set_state(pd, PE_SNK_HARD_RESET);
 	}
 }
@@ -3019,9 +3031,11 @@ static void handle_state_snk_transition_sink(struct usbpd *pd,
 		power_supply_set_property(pd->usb_psy,
 				POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
 
+		WRITE_ONCE(pd->oplus_req_result, 0);
 		usbpd_set_state(pd, PE_SNK_READY);
 	} else {
 		/* timed out; go to hard reset */
+		WRITE_ONCE(pd->oplus_req_result, -ETIMEDOUT);
 		usbpd_set_state(pd, PE_SNK_HARD_RESET);
 	}
 }
@@ -3390,6 +3404,7 @@ static void enter_state_prs_snk_src_transition_to_off(struct usbpd *pd)
 	power_supply_set_property(pd->usb_psy,
 			POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
 
+	oplus_pdo_stop_pps_keepalive();
 	pd->in_explicit_contract = false;
 
 	/*
@@ -3665,6 +3680,7 @@ static void handle_disconnect(struct usbpd *pd)
 	pd->selected_pdo = pd->requested_pdo = 0;
 	pd->peer_usb_comm = pd->peer_pr_swap = pd->peer_dr_swap = false;
 	memset(&pd->received_pdos, 0, sizeof(pd->received_pdos));
+	WRITE_ONCE(pd->oplus_req_result, -ECONNRESET);
 	oplus_pdo_stop_pps_keepalive();
 	rx_msg_cleanup(pd);
 
@@ -3743,6 +3759,8 @@ static void handle_hard_reset(struct usbpd *pd)
 	union power_supply_propval val = {0};
 
 	pd->hard_reset_recvd = false;
+	WRITE_ONCE(pd->oplus_req_result, -ECONNRESET);
+	oplus_pdo_stop_pps_keepalive();
 
 	if (pd->requested_current) {
 		val.intval = pd->requested_current = 0;
@@ -4903,146 +4921,104 @@ bool oplus_check_pd_state_ready(void)
 }
 EXPORT_SYMBOL(oplus_check_pd_state_ready);
 
-int oplus_pdo_select(int vbus_mv, int ibus_ma)
-{
-	int i = 0;
-	int rc = 0;
-	u32 pdo = 0;
-	struct usbpd *pd = pd_lobal;
-
-	if (!pd)
-		return -ENODEV;
-	oplus_pdo_stop_pps_keepalive();
-
-	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
-		pdo = pd->received_pdos[i];
-		if (pdo == 0)
-			break;
-		if (PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
-		    vbus_mv == PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50)
-			break;
-	}
-
-	mutex_lock(&pd->swap_lock);
-
-	/* Only allowed if we are already in explicit sink contract */
-	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
-		printk(KERN_ERR "%s: cannot select new pdo yet\n", __func__);
-		rc = -EBUSY;
-		goto out;
-	}
-
-	if (i > 7) {
-		printk(KERN_ERR "%s: inval pdo[0x%x]\n", __func__, pdo);
-		rc = -EINVAL;
-		goto out;
-	}
-
-	if (vbus_mv != PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50) {
-		if (i > 0) {
-			printk(KERN_ERR "%s: can not find vbus_mv[%d], the last pdos[%d]=[%d]\n", __func__,
-				vbus_mv, i -1, PD_SRC_PDO_FIXED_VOLTAGE(pd->received_pdos[i - 1]) * 50);
-		} else {
-			printk(KERN_ERR "%s: can not find vbus_mv[%d], pdos0=[%d]\n", __func__,
-				vbus_mv, PD_SRC_PDO_FIXED_VOLTAGE(pd->received_pdos[i]) * 50);
-		}
-		rc = -EINVAL;
-		goto out;
-	}
-
-	rc = pd_select_pdo(pd, i + 1, vbus_mv * 1000, ibus_ma * 1000);
-	if (rc) {
-		printk(KERN_ERR "%s: pd_select_pdo fail, rc=%d\n", __func__, rc);
-		goto out;
-	}
-
-	reinit_completion(&pd->is_ready);
-	pd->send_request = true;
-	kick_sm(pd, 0);
-
-	/* wait for operation to complete */
-	if (!wait_for_completion_timeout(&pd->is_ready, msecs_to_jiffies(1000))) {
-		printk(KERN_ERR "%s: pdo[%d], vbus_mv[%d], ibus_ma[%d] request timed out\n",
-				__func__, i, vbus_mv, ibus_ma);
-		rc = -ETIMEDOUT;
-		goto out;
-	}
-
-	/* determine if request was accepted/rejected */
-	if (pd->selected_pdo != pd->requested_pdo ||
-			pd->current_voltage != pd->requested_voltage) {
-		printk(KERN_ERR "%s: request rejected\n", __func__);
-		rc = -EINVAL;
-	}
-	printk(KERN_ERR "%s: pdo[%d], vbus_mv[%d], ibus_ma[%d]\n",
-				__func__, i, vbus_mv, ibus_ma);
-
-out:
-	pd->send_request = false;
-	mutex_unlock(&pd->swap_lock);
-	return rc;
-}
-EXPORT_SYMBOL(oplus_pdo_select);
-
 static DEFINE_SPINLOCK(oplus_pps_ka_lock);
 static bool oplus_pps_ka_active;
+static u32 oplus_pps_ka_gen;
 static int oplus_pps_ka_pdo_pos;
 static int oplus_pps_ka_vbus_mv;
 static int oplus_pps_ka_ibus_ma;
+static struct wakeup_source *oplus_pps_ka_ws;
 
 static void oplus_pps_keepalive_work_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(oplus_pps_ka_work, oplus_pps_keepalive_work_fn);
 
+static void oplus_pps_ka_ws_update_locked(bool hold)
+{
+	if (!oplus_pps_ka_ws)
+		return;
+	if (hold)
+		__pm_stay_awake(oplus_pps_ka_ws);
+	else
+		__pm_relax(oplus_pps_ka_ws);
+}
+
 static void oplus_pps_keepalive_work_fn(struct work_struct *work)
 {
-	struct usbpd *pd = pd_lobal;
+	struct usbpd *pd = READ_ONCE(pd_lobal);
 	unsigned long flags;
-	bool active;
+	bool active, req_ok = false;
+	u32 my_gen;
 	int pdo_pos, vbus_mv, ibus_ma, rc;
 
 	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
 	active = oplus_pps_ka_active;
-	pdo_pos = oplus_pps_ka_pdo_pos;
-	vbus_mv = oplus_pps_ka_vbus_mv;
-	ibus_ma = oplus_pps_ka_ibus_ma;
+	my_gen = oplus_pps_ka_gen;
 	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 
 	if (!active || !pd)
 		return;
 
 	mutex_lock(&pd->swap_lock);
-	if (!pd->pd_connected || pd->selected_pdo != pdo_pos) {
+
+	/* Re-read state under swap_lock to avoid racing with newer PDO selections */
+	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
+	active = oplus_pps_ka_active && (oplus_pps_ka_gen == my_gen);
+	pdo_pos = oplus_pps_ka_pdo_pos;
+	vbus_mv = oplus_pps_ka_vbus_mv;
+	ibus_ma = oplus_pps_ka_ibus_ma;
+	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
+
+	if (!active) {
+		mutex_unlock(&pd->swap_lock);
+		return;
+	}
+
+	if (!pd->pd_connected || !pd->in_explicit_contract ||
+	    pd->selected_pdo != pdo_pos) {
 		mutex_unlock(&pd->swap_lock);
 		spin_lock_irqsave(&oplus_pps_ka_lock, flags);
-		oplus_pps_ka_active = false;
+		if (oplus_pps_ka_gen == my_gen) {
+			oplus_pps_ka_active = false;
+			oplus_pps_ka_gen++;
+			oplus_pps_ka_ws_update_locked(false);
+		}
 		spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 		return;
 	}
+
 	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
 		mutex_unlock(&pd->swap_lock);
 		spin_lock_irqsave(&oplus_pps_ka_lock, flags);
-		active = oplus_pps_ka_active;
+		active = oplus_pps_ka_active && (oplus_pps_ka_gen == my_gen);
 		spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 		if (active)
-			schedule_delayed_work(&oplus_pps_ka_work, msecs_to_jiffies(500));
+			schedule_delayed_work(&oplus_pps_ka_work,
+					      msecs_to_jiffies(500));
 		return;
 	}
 
 	rc = pd_select_pdo(pd, pdo_pos, vbus_mv * 1000, ibus_ma * 1000);
 	if (!rc) {
+		WRITE_ONCE(pd->oplus_req_result, -EIO);
 		reinit_completion(&pd->is_ready);
 		pd->send_request = true;
 		kick_sm(pd, 0);
-		wait_for_completion_timeout(&pd->is_ready, msecs_to_jiffies(1000));
+		if (wait_for_completion_timeout(&pd->is_ready,
+						msecs_to_jiffies(1000)) &&
+		    READ_ONCE(pd->oplus_req_result) == 0 &&
+		    pd->selected_pdo == pdo_pos &&
+		    pd->current_voltage == pd->requested_voltage)
+			req_ok = true;
 		pd->send_request = false;
 	}
 	mutex_unlock(&pd->swap_lock);
 
 	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
-	active = oplus_pps_ka_active;
+	active = oplus_pps_ka_active && (oplus_pps_ka_gen == my_gen);
 	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 	if (active)
-		schedule_delayed_work(&oplus_pps_ka_work, msecs_to_jiffies(7000));
+		schedule_delayed_work(&oplus_pps_ka_work,
+				      msecs_to_jiffies(req_ok ? 7000 : 500));
 }
 
 void oplus_pdo_stop_pps_keepalive(void)
@@ -5051,18 +5027,122 @@ void oplus_pdo_stop_pps_keepalive(void)
 
 	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
 	oplus_pps_ka_active = false;
+	oplus_pps_ka_gen++;
 	oplus_pps_ka_pdo_pos = 0;
 	oplus_pps_ka_vbus_mv = 0;
 	oplus_pps_ka_ibus_ma = 0;
+	oplus_pps_ka_ws_update_locked(false);
 	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 	cancel_delayed_work(&oplus_pps_ka_work);
 }
 EXPORT_SYMBOL(oplus_pdo_stop_pps_keepalive);
 
+static void oplus_pdo_cancel_pps_keepalive_sync(void)
+{
+	oplus_pdo_stop_pps_keepalive();
+	cancel_delayed_work_sync(&oplus_pps_ka_work);
+}
+
+int oplus_pdo_select(int vbus_mv, int ibus_ma)
+{
+	unsigned int i;
+	int found_idx = -1;
+	int rc = 0;
+	u32 pdo = 0;
+	struct usbpd *pd = READ_ONCE(pd_lobal);
+
+	if (!pd)
+		return -ENODEV;
+
+	/* Hard safety ceiling: never request > 9400 mV (below 9900 mV board HV OVP) */
+	if (vbus_mv <= 0 || vbus_mv > OPLUS_FC_PD_MAX_VBUS_MV)
+		return -EINVAL;
+
+	mutex_lock(&pd->swap_lock);
+
+	for (i = 0; i < 6 && pd->pd_connected &&
+	     (!pd->in_explicit_contract || pd->current_state != PE_SNK_READY ||
+	      !is_sink_tx_ok(pd)); i++) {
+		mutex_unlock(&pd->swap_lock);
+		msleep(50);
+		mutex_lock(&pd->swap_lock);
+	}
+
+	/* Only allowed if we are connected and in explicit sink contract */
+	if (!pd->pd_connected || !pd->in_explicit_contract) {
+		rc = -ENODEV;
+		goto out;
+	}
+	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
+		printk(KERN_ERR "%s: cannot select new pdo yet\n", __func__);
+		rc = -EBUSY;
+		goto out;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
+		pdo = pd->received_pdos[i];
+		if (pdo == 0)
+			break;
+		if (PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
+		    vbus_mv == (int)(PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50)) {
+			found_idx = (int)i;
+			break;
+		}
+	}
+
+	if (found_idx < 0) {
+		printk(KERN_ERR "%s: cannot find fixed pdo for vbus_mv[%d]\n",
+		       __func__, vbus_mv);
+		rc = -ENOENT;
+		goto out;
+	}
+
+	rc = pd_select_pdo(pd, found_idx + 1, vbus_mv * 1000, ibus_ma * 1000);
+	if (rc) {
+		printk(KERN_ERR "%s: pd_select_pdo fail, rc=%d\n", __func__, rc);
+		goto out;
+	}
+
+	WRITE_ONCE(pd->oplus_req_result, -EIO);
+	reinit_completion(&pd->is_ready);
+	pd->send_request = true;
+	kick_sm(pd, 0);
+
+	/* wait for operation to complete */
+	if (!wait_for_completion_timeout(&pd->is_ready, msecs_to_jiffies(1000))) {
+		printk(KERN_ERR "%s: pdo[%d], vbus_mv[%d], ibus_ma[%d] request timed out\n",
+				__func__, found_idx, vbus_mv, ibus_ma);
+		rc = -ETIMEDOUT;
+		goto out;
+	}
+
+	/* determine if request was accepted/rejected */
+	if (READ_ONCE(pd->oplus_req_result) != 0 ||
+	    pd->selected_pdo != pd->requested_pdo ||
+	    pd->current_voltage != pd->requested_voltage) {
+		printk(KERN_ERR "%s: request rejected (res=%d)\n",
+		       __func__, READ_ONCE(pd->oplus_req_result));
+		rc = -EINVAL;
+		goto out;
+	}
+
+	oplus_pdo_stop_pps_keepalive();
+	printk(KERN_ERR "%s: pdo[%d], vbus_mv[%d], ibus_ma[%d]\n",
+				__func__, found_idx, vbus_mv, ibus_ma);
+
+out:
+	pd->send_request = false;
+	mutex_unlock(&pd->swap_lock);
+	return rc;
+}
+EXPORT_SYMBOL(oplus_pdo_select);
+
 int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 {
-	struct usbpd *pd = pd_lobal;
-	int i, best_idx = -1, best_curr_ma = 0;
+	struct usbpd *pd = READ_ONCE(pd_lobal);
+	unsigned int i;
+	int best_idx = -1, best_curr_ma = 0, best_max_mv = INT_MAX;
+	bool best_meets = false;
 	int req_vbus_mv, req_ibus_ma, rc = 0;
 	unsigned long flags;
 
@@ -5082,18 +5162,24 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 	/* USB-PD 3.0 PPS steps: 20 mV voltage, 50 mA current */
 	req_vbus_mv = (vbus_mv / 20) * 20;
 
-	oplus_pdo_stop_pps_keepalive();
 	mutex_lock(&pd->swap_lock);
+
+	for (i = 0; i < 6 && pd->pd_connected &&
+	     (!pd->in_explicit_contract || pd->current_state != PE_SNK_READY ||
+	      !is_sink_tx_ok(pd)); i++) {
+		mutex_unlock(&pd->swap_lock);
+		msleep(50);
+		mutex_lock(&pd->swap_lock);
+	}
+
+	if (!pd->pd_connected || !pd->in_explicit_contract) {
+		rc = -ENODEV;
+		goto out;
+	}
 
 	if (pd->spec_rev != USBPD_REV_30) {
 		rc = -ENOTSUPP;
 		goto out;
-	}
-
-	for (i = 0; i < 4 && (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)); i++) {
-		mutex_unlock(&pd->swap_lock);
-		msleep(50);
-		mutex_lock(&pd->swap_lock);
 	}
 
 	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
@@ -5104,6 +5190,7 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
 		u32 pdo = pd->received_pdos[i];
 		int min_mv, max_mv, max_ma;
+		bool meets;
 
 		if (pdo == 0)
 			break;
@@ -5115,10 +5202,28 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 		max_mv = PD_APDO_MAX_VOLT(pdo) * 100;
 		max_ma = PD_APDO_MAX_CURR(pdo) * 50;
 
-		if (req_vbus_mv >= min_mv && req_vbus_mv <= max_mv &&
-		    max_ma > best_curr_ma) {
-			best_idx = i;
+		if (req_vbus_mv < min_mv || req_vbus_mv > max_mv ||
+		    max_ma < OPLUS_FC_PD_MIN_MA)
+			continue;
+
+		/*
+		 * Safer multi-APDO tie-breaker: prefer APDO meeting target ibus_ma
+		 * with lowest max_mv (e.g. 3.3-11V/5A beats 3.3-21V/5A); otherwise
+		 * highest max_ma (tie-break lowest max_mv).
+		 */
+		meets = (max_ma >= ibus_ma);
+		if (best_idx < 0 ||
+		    (meets && !best_meets) ||
+		    (meets && best_meets &&
+		     (max_mv < best_max_mv ||
+		      (max_mv == best_max_mv && max_ma > best_curr_ma))) ||
+		    (!meets && !best_meets &&
+		     (max_ma > best_curr_ma ||
+		      (max_ma == best_curr_ma && max_mv < best_max_mv)))) {
+			best_idx = (int)i;
 			best_curr_ma = max_ma;
+			best_max_mv = max_mv;
+			best_meets = meets;
 		}
 	}
 
@@ -5139,6 +5244,7 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 		goto out;
 	}
 
+	WRITE_ONCE(pd->oplus_req_result, -EIO);
 	reinit_completion(&pd->is_ready);
 	pd->send_request = true;
 	kick_sm(pd, 0);
@@ -5150,10 +5256,12 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 		goto out;
 	}
 
-	if (pd->selected_pdo != pd->requested_pdo ||
+	if (READ_ONCE(pd->oplus_req_result) != 0 ||
+	    pd->selected_pdo != pd->requested_pdo ||
 	    pd->current_voltage != pd->requested_voltage) {
-		pr_err("%s: PPS pdo[%d] %dmV/%dmA rejected\n",
-		       __func__, best_idx, req_vbus_mv, req_ibus_ma);
+		pr_err("%s: PPS pdo[%d] %dmV/%dmA rejected (res=%d)\n",
+		       __func__, best_idx, req_vbus_mv, req_ibus_ma,
+		       READ_ONCE(pd->oplus_req_result));
 		rc = -EINVAL;
 		goto out;
 	}
@@ -5163,11 +5271,13 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 
 	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
 	oplus_pps_ka_active = true;
+	oplus_pps_ka_gen++;
 	oplus_pps_ka_pdo_pos = best_idx + 1;
 	oplus_pps_ka_vbus_mv = req_vbus_mv;
 	oplus_pps_ka_ibus_ma = req_ibus_ma;
+	oplus_pps_ka_ws_update_locked(true);
 	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
-	schedule_delayed_work(&oplus_pps_ka_work, msecs_to_jiffies(7000));
+	mod_delayed_work(system_wq, &oplus_pps_ka_work, msecs_to_jiffies(7000));
 
 out:
 	pd->send_request = false;
@@ -5176,28 +5286,70 @@ out:
 }
 EXPORT_SYMBOL(oplus_pdo_select_pps);
 
+bool oplus_pdo_has_pps_cap(int vbus_mv)
+{
+	struct usbpd *pd = READ_ONCE(pd_lobal);
+	unsigned int i;
+	bool found = false;
+
+	if (!pd || vbus_mv <= 0 || vbus_mv > OPLUS_FC_PD_MAX_VBUS_MV)
+		return false;
+
+	mutex_lock(&pd->swap_lock);
+	if (pd->pd_connected && pd->in_explicit_contract &&
+	    pd->spec_rev == USBPD_REV_30) {
+		for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
+			u32 pdo = pd->received_pdos[i];
+			int min_mv, max_mv, max_ma;
+
+			if (pdo == 0)
+				break;
+			if (PD_SRC_PDO_TYPE(pdo) != PD_SRC_PDO_TYPE_AUGMENTED ||
+			    PD_APDO_PPS(pdo))
+				continue;
+			min_mv = PD_APDO_MIN_VOLT(pdo) * 100;
+			max_mv = PD_APDO_MAX_VOLT(pdo) * 100;
+			max_ma = PD_APDO_MAX_CURR(pdo) * 50;
+			if (vbus_mv >= min_mv && vbus_mv <= max_mv &&
+			    max_ma >= OPLUS_FC_PD_MIN_MA) {
+				found = true;
+				break;
+			}
+		}
+	}
+	mutex_unlock(&pd->swap_lock);
+	return found;
+}
+EXPORT_SYMBOL(oplus_pdo_has_pps_cap);
+
 int oplus_pdo_get_active_mode(int *vbus_mv, int *ibus_ma)
 {
-	struct usbpd *pd = pd_lobal;
+	struct usbpd *pd = READ_ONCE(pd_lobal);
 	unsigned long flags;
 	bool pps_on;
-	int pv, pi;
+	int ka_pos, pv, pi;
+	u8 sel;
 
 	if (vbus_mv)
 		*vbus_mv = 0;
 	if (ibus_ma)
 		*ibus_ma = 0;
 
-	if (!pd || !pd->pd_connected || pd->selected_pdo <= 0)
+	if (!pd || !pd->pd_connected || !pd->in_explicit_contract)
+		return OPLUS_PD_MODE_NONE;
+
+	sel = READ_ONCE(pd->selected_pdo);
+	if (sel == 0 || sel > ARRAY_SIZE(pd->received_pdos))
 		return OPLUS_PD_MODE_NONE;
 
 	spin_lock_irqsave(&oplus_pps_ka_lock, flags);
 	pps_on = oplus_pps_ka_active;
+	ka_pos = oplus_pps_ka_pdo_pos;
 	pv = oplus_pps_ka_vbus_mv;
 	pi = oplus_pps_ka_ibus_ma;
 	spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
 
-	if (pps_on) {
+	if (pps_on && sel == ka_pos) {
 		if (vbus_mv)
 			*vbus_mv = pv;
 		if (ibus_ma)
@@ -5206,11 +5358,11 @@ int oplus_pdo_get_active_mode(int *vbus_mv, int *ibus_ma)
 	}
 
 	if (vbus_mv)
-		*vbus_mv = pd->current_voltage / 1000;
+		*vbus_mv = READ_ONCE(pd->current_voltage) / 1000;
 	if (ibus_ma)
-		*ibus_ma = pd->requested_current;
+		*ibus_ma = READ_ONCE(pd->requested_current);
 
-	if (pd->current_voltage >= 7500000)
+	if (READ_ONCE(pd->current_voltage) >= 7500000)
 		return OPLUS_PD_MODE_FIXED_9V;
 	return OPLUS_PD_MODE_FIXED_5V;
 }
@@ -5454,7 +5606,7 @@ struct usbpd *usbpd_create(struct device *parent)
 	psy_changed(&pd->psy_nb, PSY_EVENT_PROP_CHANGED, pd->usb_psy);
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
-	pd_lobal = pd;
+	WRITE_ONCE(pd_lobal, pd);
 #endif
 
 	return pd;
@@ -5489,10 +5641,9 @@ void usbpd_destroy(struct usbpd *pd)
 {
 	if (!pd)
 		return;
-	if (pd_lobal == pd)
-		pd_lobal = NULL;
-	oplus_pdo_stop_pps_keepalive();
-	cancel_delayed_work_sync(&oplus_pps_ka_work);
+	if (READ_ONCE(pd_lobal) == pd)
+		WRITE_ONCE(pd_lobal, NULL);
+	oplus_pdo_cancel_pps_keepalive_sync();
 
 	list_del(&pd->instance);
 	power_supply_unreg_notifier(&pd->psy_nb);
@@ -5508,6 +5659,7 @@ EXPORT_SYMBOL(usbpd_destroy);
 
 static int __init usbpd_init(void)
 {
+	oplus_pps_ka_ws = wakeup_source_register(NULL, "oplus_pps_ka");
 	usbpd_ipc_log = ipc_log_context_create(NUM_LOG_PAGES, "usb_pd", 0);
 	return class_register(&usbpd_class);
 }
