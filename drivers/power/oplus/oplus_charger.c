@@ -105,9 +105,9 @@ static int fc_superdart_current_ma = 0; /* 0 = Auto max 65W, or 1000..6500 step 
 static bool fc_seen_vooc_adapter = false;
 static bool fc_no_fallback_suspended = false;
 static unsigned long fc_pending_flags;
-#define FC_PEND_INPUT	BIT(0)
-#define FC_PEND_PD	BIT(1)
-#define FC_PEND_SDART	BIT(2)
+#define FC_PEND_INPUT_BIT	0
+#define FC_PEND_PD_BIT		1
+#define FC_PEND_SDART_BIT	2
 static void oplus_fc_apply_work_fn(struct work_struct *work);
 static DECLARE_WORK(oplus_fc_apply_work, oplus_fc_apply_work_fn);
 
@@ -182,7 +182,7 @@ void oplus_fc_enforce_no_fallback(void)
 {
 	if (oplus_fc_is_no_fallback_suspended()) {
 		WRITE_ONCE(fc_no_fallback_suspended, true);
-		set_bit(FC_PEND_SDART, &fc_pending_flags);
+		set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
 		schedule_work(&oplus_fc_apply_work);
 	}
 }
@@ -5793,10 +5793,13 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 				}
 			} else {
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-				if (!(READ_ONCE(fc_pd_enable) && chip->temperature < 390 &&
-				      chip->chg_ops->get_charger_subtype &&
-				      chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD &&
-				      (chip->pd_chging || chip->charger_volt > 7500)))
+				if (!(chip->temperature < 390 &&
+				      ((chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+				        READ_ONCE(force_fast_charge)) ||
+				       (READ_ONCE(fc_pd_enable) &&
+				        chip->chg_ops->get_charger_subtype &&
+				        chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD &&
+				        (chip->pd_chging || chip->charger_volt > 7500)))))
 #endif
 				if (current_limit > chip->limits.input_current_led_ma_normal){
 					current_limit = chip->limits.input_current_led_ma_normal;
@@ -5858,7 +5861,16 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 		}
 	}
 	if (chip->chg_ctrl_by_cool_down && (current_limit > chip->limits.input_current_cool_down_ma)
-		&& (chip->limits.input_current_cool_down_ma != 0)) {
+		&& (chip->limits.input_current_cool_down_ma != 0)
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+		&& !(chip->temperature < 390 && chip->cool_down <= 3 &&
+		     ((chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+		       READ_ONCE(force_fast_charge)) ||
+		      (READ_ONCE(fc_pd_enable) &&
+		       chip->chg_ops->get_charger_subtype &&
+		       chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD)))
+#endif
+		) {
 		current_limit = chip->limits.input_current_cool_down_ma;
 	}
 
@@ -14688,7 +14700,14 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 	if (!chip)
 		return;
 
-	if (flags & FC_PEND_SDART) {
+	pr_info("oplus_fc_apply: flags=0x%lx exist=%d type=%d usb=%d(%dmA) pd=%d(pps=%d,%dmA) sdart=%d(no_fb=%d,%dmA)\n",
+		flags, chip->charger_exist ? 1 : 0, chip->charger_type,
+		READ_ONCE(force_fast_charge), READ_ONCE(usb_fast_charge_ma),
+		READ_ONCE(fc_pd_enable), READ_ONCE(fc_pd_use_pps), READ_ONCE(fc_pd_current_ma),
+		READ_ONCE(fc_superdart_enable), READ_ONCE(fc_superdart_no_fallback),
+		READ_ONCE(fc_superdart_current_ma));
+
+	if (flags & BIT(FC_PEND_SDART_BIT)) {
 		bool sd_en = READ_ONCE(fc_superdart_enable);
 		bool no_fb = READ_ONCE(fc_superdart_no_fallback);
 		bool seen = READ_ONCE(fc_seen_vooc_adapter);
@@ -14720,15 +14739,19 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 		}
 	}
 
-	if ((flags & FC_PEND_PD) && chip->charger_exist &&
-	    chip->chg_ops && chip->chg_ops->get_charger_subtype &&
-	    chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD &&
-	    chip->chg_ops->oplus_chg_pd_setup) {
-		chip->chg_ops->oplus_chg_pd_setup();
-		chip->pd_chging = (READ_ONCE(fc_pd_enable) != 0);
-		oplus_chg_set_charging_current(chip);
-		oplus_chg_set_input_current_limit(chip);
-	} else if ((flags & FC_PEND_INPUT) && chip->charger_exist) {
+	if (flags & BIT(FC_PEND_PD_BIT)) {
+		if (chip->charger_exist && chip->chg_ops &&
+		    chip->chg_ops->get_charger_subtype &&
+		    chip->chg_ops->get_charger_subtype() == CHARGER_SUBTYPE_PD &&
+		    chip->chg_ops->oplus_chg_pd_setup) {
+			chip->chg_ops->oplus_chg_pd_setup();
+			chip->pd_chging = (READ_ONCE(fc_pd_enable) != 0);
+			oplus_chg_set_charging_current(chip);
+			oplus_chg_set_input_current_limit(chip);
+		}
+	}
+
+	if ((flags & BIT(FC_PEND_INPUT_BIT)) && chip->charger_exist) {
 		oplus_chg_set_charging_current(chip);
 		oplus_chg_set_input_current_limit(chip);
 	}
@@ -14753,7 +14776,7 @@ static ssize_t force_fast_charge_store(struct kobject *kobj,
 
 	WRITE_ONCE(force_fast_charge, val ? 1 : 0);
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	set_bit(FC_PEND_INPUT, &fc_pending_flags);
+	set_bit(FC_PEND_INPUT_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 #else
 	if (g_charger_chip && g_charger_chip->charger_exist &&
@@ -14781,7 +14804,7 @@ static ssize_t usb_current_ma_store(struct kobject *kobj,
 
 	WRITE_ONCE(usb_fast_charge_ma, (int)val);
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	set_bit(FC_PEND_INPUT, &fc_pending_flags);
+	set_bit(FC_PEND_INPUT_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 #else
 	if (g_charger_chip && g_charger_chip->charger_exist &&
@@ -14810,7 +14833,7 @@ static ssize_t pd_enable_store(struct kobject *kobj,
 		return -EINVAL;
 
 	WRITE_ONCE(fc_pd_enable, val ? 1 : 0);
-	set_bit(FC_PEND_PD, &fc_pending_flags);
+	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 	return count;
 }
@@ -14832,7 +14855,7 @@ static ssize_t pd_use_pps_store(struct kobject *kobj,
 		return -EINVAL;
 
 	WRITE_ONCE(fc_pd_use_pps, val ? 1 : 0);
-	set_bit(FC_PEND_PD, &fc_pending_flags);
+	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 	return count;
 }
@@ -14854,7 +14877,7 @@ static ssize_t pd_current_ma_store(struct kobject *kobj,
 		return -EINVAL;
 
 	WRITE_ONCE(fc_pd_current_ma, (int)val);
-	set_bit(FC_PEND_PD, &fc_pending_flags);
+	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 	return count;
 }
@@ -14876,7 +14899,7 @@ static ssize_t superdart_enable_store(struct kobject *kobj,
 		return -EINVAL;
 
 	WRITE_ONCE(fc_superdart_enable, val ? 1 : 0);
-	set_bit(FC_PEND_SDART, &fc_pending_flags);
+	set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 	return count;
 }
@@ -14898,7 +14921,7 @@ static ssize_t superdart_no_fallback_store(struct kobject *kobj,
 		return -EINVAL;
 
 	WRITE_ONCE(fc_superdart_no_fallback, val ? 1 : 0);
-	set_bit(FC_PEND_SDART, &fc_pending_flags);
+	set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
 	schedule_work(&oplus_fc_apply_work);
 	return count;
 }
