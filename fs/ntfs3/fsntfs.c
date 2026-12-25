@@ -998,8 +998,13 @@ out:
 		return err;
 
 	mark_inode_dirty(&ni->vfs_inode);
-	/*verify(!ntfs_update_mftmirr()); */
-	err = sync_inode_metadata(&ni->vfs_inode, 1);
+	/*
+	 * Do not call sync_inode_metadata() on NTFS_DIRTY_ERROR: we may already
+	 * be inside _ni_write_inode() for $Volume holding VFS I_SYNC, which
+	 * would self-deadlock forever if the block device returned -EIO.
+	 */
+	if (dirty != NTFS_DIRTY_ERROR)
+		err = sync_inode_metadata(&ni->vfs_inode, 1);
 
 	return err;
 }
