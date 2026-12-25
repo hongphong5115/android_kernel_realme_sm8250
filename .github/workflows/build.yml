@@ -39,14 +39,24 @@ jobs:
       - name: Download ZyC Clang 10.0.1 + LLD 10.0.1
         run: |
           mkdir -p "$HOME/clang-10"
-          curl -fsSL -o /tmp/clang-10.tar.gz \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/clang-10.tar.gz \
             "https://github.com/ZyCromerZ/Clang/releases/download/10.0.1-20220724-release/Clang-10.0.1-20220724.tar.gz"
           tar -xzf /tmp/clang-10.tar.gz -C "$HOME/clang-10"
           rm -f /tmp/clang-10.tar.gz
           "$HOME/clang-10/bin/clang" --version
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-rmx3370-419-clang10-${{ github.sha }}
+          restore-keys: |
+            ccache-rmx3370-419-clang10-
+
       - name: Build kernel Image (vendor/kona-perf_defconfig)
         run: |
+          export CCACHE_DIR="$HOME/.ccache"
+          ccache -M 2G
           export PATH="$HOME/clang-10/bin:$PATH"
           make O=out ARCH=arm64 CC=clang LD=ld.lld \
             AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
@@ -66,20 +76,21 @@ jobs:
           export KBUILD_BUILD_USER="root"
           export KBUILD_BUILD_HOST="dg02-pool06-kvm9"
           export KBUILD_BUILD_COMPILER="clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"
-          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LD=ld.lld \
+          make -j"$(nproc)" O=out ARCH=arm64 CC="ccache clang" LD=ld.lld \
             AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             Image
+          ccache -s
           ls -lh out/arch/arm64/boot/Image
 
       - name: Patch Image with SukiSU KPM (kpimg v0xe00)
         if: ${{ inputs.enable_kpm == true || startsWith(github.ref, 'refs/tags/') }}
         run: |
           mkdir -p /tmp/kpm
-          curl -fsSL -o /tmp/kpm/kptools-linux \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kpm/kptools-linux \
             "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux"
-          curl -fsSL -o /tmp/kpm/kpimg \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kpm/kpimg \
             "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg"
           chmod +x /tmp/kpm/kptools-linux
           cp out/arch/arm64/boot/Image /tmp/kpm/Image
