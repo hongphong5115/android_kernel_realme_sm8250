@@ -4916,7 +4916,10 @@ int oplus_pdo_select(int vbus_mv, int ibus_ma)
 
 	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
 		pdo = pd->received_pdos[i];
-		if (vbus_mv == PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50 || pdo == 0)
+		if (pdo == 0)
+			break;
+		if (PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
+		    vbus_mv == PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50)
 			break;
 	}
 
@@ -5008,12 +5011,20 @@ static void oplus_pps_keepalive_work_fn(struct work_struct *work)
 		return;
 
 	mutex_lock(&pd->swap_lock);
-	if (!pd->pd_connected || pd->current_state != PE_SNK_READY ||
-	    pd->selected_pdo != pdo_pos || !is_sink_tx_ok(pd)) {
+	if (!pd->pd_connected || pd->selected_pdo != pdo_pos) {
 		mutex_unlock(&pd->swap_lock);
 		spin_lock_irqsave(&oplus_pps_ka_lock, flags);
 		oplus_pps_ka_active = false;
 		spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
+		return;
+	}
+	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
+		mutex_unlock(&pd->swap_lock);
+		spin_lock_irqsave(&oplus_pps_ka_lock, flags);
+		active = oplus_pps_ka_active;
+		spin_unlock_irqrestore(&oplus_pps_ka_lock, flags);
+		if (active)
+			schedule_delayed_work(&oplus_pps_ka_work, msecs_to_jiffies(500));
 		return;
 	}
 
@@ -5074,8 +5085,18 @@ int oplus_pdo_select_pps(int vbus_mv, int ibus_ma)
 	oplus_pdo_stop_pps_keepalive();
 	mutex_lock(&pd->swap_lock);
 
-	if (pd->spec_rev != USBPD_REV_30 || pd->current_state != PE_SNK_READY ||
-	    !is_sink_tx_ok(pd)) {
+	if (pd->spec_rev != USBPD_REV_30) {
+		rc = -ENOTSUPP;
+		goto out;
+	}
+
+	for (i = 0; i < 4 && (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)); i++) {
+		mutex_unlock(&pd->swap_lock);
+		msleep(50);
+		mutex_lock(&pd->swap_lock);
+	}
+
+	if (pd->current_state != PE_SNK_READY || !is_sink_tx_ok(pd)) {
 		rc = -EBUSY;
 		goto out;
 	}
@@ -5468,7 +5489,10 @@ void usbpd_destroy(struct usbpd *pd)
 {
 	if (!pd)
 		return;
+	if (pd_lobal == pd)
+		pd_lobal = NULL;
 	oplus_pdo_stop_pps_keepalive();
+	cancel_delayed_work_sync(&oplus_pps_ka_work);
 
 	list_del(&pd->instance);
 	power_supply_unreg_notifier(&pd->psy_nb);

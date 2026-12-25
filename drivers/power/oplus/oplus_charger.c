@@ -10056,6 +10056,10 @@ static void oplus_chg_fast_switch_check(struct oplus_chg_chip *chip)
 		}
 	}
 	if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+		if (!READ_ONCE(fc_superdart_enable) && READ_ONCE(fc_seen_vooc_adapter))
+			return;
+#endif
 		if (oplus_vooc_get_fastchg_started() == false
 				&& reset_mcu_delay < RESET_MCU_DELAY_30S) {
 			if (mcu_update == true) {
@@ -11293,6 +11297,10 @@ static void oplus_chg_turn_on_pd(struct oplus_chg_chip *chip)
 		= chip->limits.pd_temp_warm_fastchg_current_ma;
 	chip->limits.input_current_charger_ma
 		= chip->limits.pd_input_current_charger_ma;
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	chip->pd_chging = (READ_ONCE(fc_pd_enable) != 0);
+	oplus_chg_get_charger_voltage();
+#endif
 	oplus_chg_set_charging_current(chip);
 	oplus_chg_set_input_current_limit(chip);
 	oplus_chg_enable_burst_mode(true);
@@ -11457,6 +11465,16 @@ static void oplus_chg_pps_config(struct oplus_chg_chip *chip)
 		return;
 	}
 
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (!READ_ONCE(fc_pd_enable)) {
+		if ((chip->charger_volt > 7500 ||
+		     oplus_pdo_get_active_mode(NULL, NULL) >= OPLUS_PD_MODE_FIXED_9V) &&
+		    chip->chg_ops->oplus_chg_pd_setup)
+			chip->chg_ops->oplus_chg_pd_setup();
+		chip->pd_chging = false;
+		return;
+	}
+#endif
 	oplus_chg_pd_stage1(chip);
 
 	if (oplus_pps_get_chg_status() == PPS_NOT_SUPPORT) {
@@ -14742,6 +14760,7 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 			if (chip->charger_exist && seen &&
 			    !oplus_vooc_get_fastchg_started() &&
 			    ((chip->ui_soc > 0 ? chip->ui_soc : chip->soc) < 90)) {
+				reset_mcu_delay = 0;
 				msleep(50);
 				oplus_vooc_set_ap_clk_high();
 				oplus_vooc_switch_fast_chg();

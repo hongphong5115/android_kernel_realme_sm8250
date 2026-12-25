@@ -1536,7 +1536,7 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 		oplus_vooc_battery_update();
 		ret_info = 0x2;
 	} else if (data == VOOC_NOTIFY_ALLOW_READING_IIC) {
-		if(chip->fastchg_allow) {
+		if(chip->fastchg_allow && oplus_fc_get_superdart_enable()) {
 			chip->detach_unexpectly = false;
 			chip->fastchg_ing = true;
 			chip->allow_reading = true;

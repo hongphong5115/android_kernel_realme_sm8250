@@ -65,6 +65,7 @@ extern void mt_power_off(void);
 #include "../oplus_vooc.h"
 #include "../oplus_gauge.h"
 #include "oplus_mp2650.h"
+#include <linux/oplus_custom_charge.h>
 #include "../op_wlchg_v2/oplus_chg_wls.h"
 #include "../oplus_charger.h"
 #include "../oplus_chg_ops_manager.h"
@@ -1331,6 +1332,12 @@ int mp2650_enable_charging(void)
 	if(atomic_read(&chip->charger_suspended) == 1) {
 		return 0;
 	}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		chg_err("superdart_no_fallback: blocked mp2650_enable_charging\n");
+		return 0;
+	}
+#endif
 
 	rc = mp2650_config_interface(REG08_MP2650_ADDRESS,
 		REG08_MP2650_CHG_EN_ENABLE, REG08_MP2650_CHG_EN_MASK);
@@ -1585,6 +1592,12 @@ int mp2650_unsuspend_charger(void)
 	if(atomic_read(&chip->charger_suspended) == 1) {
 		return 0;
 	}
+#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
+	if (oplus_fc_is_no_fallback_suspended()) {
+		chg_err("superdart_no_fallback: blocked mp2650_unsuspend_charger\n");
+		return 0;
+	}
+#endif
 
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 	if (boot_mode == META_BOOT || boot_mode == FACTORY_BOOT
