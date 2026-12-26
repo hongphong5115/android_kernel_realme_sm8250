@@ -16741,7 +16741,6 @@ int oplus_chg_set_pd_config()
 	int cnt_pd_retry = 0, charger_volt = 0;
 	int pd_en, use_pps, target_ma;
 	int active_mode, active_vbus = 0, active_ibus = 0;
-	int to_5v_thr, to_9v_thr;
 	bool at_high_vbus;
 
 	if (!chip) {
@@ -16751,8 +16750,9 @@ int oplus_chg_set_pd_config()
 		return 0;
 	}
 	active_mode = oplus_pdo_get_active_mode(&active_vbus, &active_ibus);
-	/*** wait 300ms for pd_active = true on initial 5V attach ****/
-	if (active_mode == OPLUS_PD_MODE_NONE || active_mode == OPLUS_PD_MODE_FIXED_5V)
+	/*** wait 300ms for pd_active = true only before initial 5V -> 9V/PPS boost ****/
+	if (oplus_fc_get_pd_enable() && !chip->batt_full && !chip->cool_down_force_5v &&
+	    (active_mode == OPLUS_PD_MODE_NONE || active_mode == OPLUS_PD_MODE_FIXED_5V))
 		msleep(300);
 
 	mutex_lock(&pd_select_pdo_v);
@@ -16760,8 +16760,6 @@ int oplus_chg_set_pd_config()
 	use_pps = oplus_fc_get_pd_use_pps();
 	target_ma = oplus_fc_get_pd_effective_current_ma();
 	active_mode = oplus_pdo_get_active_mode(&active_vbus, &active_ibus);
-	to_5v_thr = max(chip->limits.vbatt_pdqc_to_5v_thr, OPLUS_FC_PD_TO_5V_VBATT_MV);
-	to_9v_thr = max(chip->limits.vbatt_pdqc_to_9v_thr, OPLUS_FC_PD_TO_9V_VBATT_MV);
 	at_high_vbus = (chip->charger_volt > 7500 || active_mode >= OPLUS_PD_MODE_FIXED_9V);
 #ifdef OPLUS_CUSTOM_OP_DEF
 	if (chip->vbatt_num == 1) {
@@ -16769,8 +16767,7 @@ int oplus_chg_set_pd_config()
 		printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 3000, ret);
 	} else
 #endif
-	if (!pd_en || chip->cool_down_force_5v ||
-	    (to_5v_thr > 0 && chip->batt_volt > to_5v_thr)) {
+	if (!pd_en || chip->cool_down_force_5v || chip->batt_full) {
 		if (at_high_vbus) {
 			int drop_ma = min(target_ma, OPLUS_FC_PD_FIXED_MAX_MA);
 
@@ -16783,8 +16780,8 @@ int oplus_chg_set_pd_config()
 					break;
 				msleep(100);
 			}
-			printk(KERN_ERR "%s: force 5V pd_en=%d vbus[5000], ibus[%d], ret[%d]\n",
-			       __func__, pd_en, drop_ma, ret);
+			printk(KERN_ERR "%s: force 5V pd_en=%d full=%d vbus[5000], ibus[%d], ret[%d]\n",
+			       __func__, pd_en, chip->batt_full, drop_ma, ret);
 			msleep(300);
 			printk(KERN_ERR "%s: charger voltage=%d\n", __func__,
 			       usbtemp_get_charger_voltage_now());
@@ -16794,8 +16791,7 @@ int oplus_chg_set_pd_config()
 			oplus_pdo_stop_pps_keepalive();
 			ret = 0;
 		}
-	} else if ((to_5v_thr <= 0 || chip->batt_volt <= to_5v_thr) &&
-		   (chip->batt_volt < to_9v_thr || at_high_vbus)) {
+	} else {
 		/* Fast path 1: already Fixed 9V and no PPS upgrade requested/available */
 		if (active_mode == OPLUS_PD_MODE_FIXED_9V &&
 		    (!use_pps || !oplus_pdo_has_pps_cap(OPLUS_FC_PD_PPS_VBUS_MV))) {
