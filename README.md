@@ -8,7 +8,8 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` *(latest / `r9`)* | [`v4.19.157-rui4-sukisu-419-full-r9`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r9) *(Latest)* | **Latest `r9` branch:** Everything in `r8` **+** native `fq` default qdisc for TCP `BBR` pacing on Wi-Fi & 4G/5G, backported **ZSTD v1.5.2** & **LZ4 1.9.x (`LZ4_FAST_DEC_LOOP`)**, backported **Paragon NTFS3** read/write (`LZX/XPRESS` + `POSIX ACL` + `I_SYNC` deadlock fix on `-EIO`), built-in **CIFS (SMB3/NAS)**, **USB Force Fast Charge** (`/sys/kernel/fast_charge/`, `500..1500 mA`, default `900 mA` with MP2650 hardware AICL), `CONFIG_SCHED_DEBUG=n`, and ARM64 `LSE` atomics active |
+| `feat/sukisu-nova-419-full` *(latest / `r10`)* | [`v4.19.157-rui4-sukisu-419-full-r10`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r10) *(Latest)* | **Latest `r10` branch:** Everything in `r9` **+** module-free zero-sysfs **MAX Charging across all protocols** (`USB PC 5V/3A`, `PD Fixed 9V/3A = 27W`, `PD PPS 9.2V/3.6A ≈ 33W` held until `batt_full` with `VBUS <= 9.4V` ceiling & live thermal ladder, `SuperDart 65W Auto <90%` + safe CV/5V handoff), **hard-disabled Qualcomm SDE hardware LTM** (`CONFIG_SDE_DISABLE_LTM=y`, `-95 EOPNOTSUPP`, zero DMA/IRQ overhead), and **unlocked manual Global HBM `0..4095`** (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`, Samsung E4 `AMS662ZS01`) |
+| `feat/sukisu-nova-r10` *(merged into `419-full`)* | [`v4.19.157-rui4-sukisu-419-full-r10`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r10) | Feature development branch for `r10` charging & display upgrades |
 | `feat/sukisu-nova-r9` *(merged into `419-full`)* | [`v4.19.157-rui4-sukisu-419-full-r9`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r9) | Feature development branch for `r9` upgrades |
 | `feat/sukisu-nova-susfs-nomount` *(default / `r7` baseline)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) | **Conservative `r7` baseline branch:** Full 100% SukiSU-Nova 4.19 backport, SUSFS `v2.4.0`, NoMount `v2.4.0`, KPM `kpimg v0xe00`, clean `/proc/kallsyms`, 1:1 stock banner, stock `SMEM_SENSOR` (`SOURCE_NUM=3`) sensor fix, and Auto-AVB2 AnyKernel3 (PR #3 reverted cleanly to preserve exact `r7` tree) |
 | `feat/sukisu-nova-entropy-opt` *(merged into `419-full`)* | [`v4.19.157-rui4-sukisu-419-full-r8`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r8) | Feature development branch for `r8` optimizations (supersedes `r8-rc1`) |
@@ -37,7 +38,23 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 - **Auto-Disable AVB 2.0 in AnyKernel3:**
   - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
-## New in `r9` (`feat/sukisu-nova-419-full` — Latest Release)
+## New in `r10` (`feat/sukisu-nova-419-full` — Latest Release)
+
+Built directly on top of `r9` (`d2e122ecb691`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof (`ae256105...`), KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0`, `34/34` SLPI sensors, or overnight Wi-Fi/idle fixes — **100% built-in from boot with zero userspace modules and zero `/sys/kernel/fast_charge` sysfs surface**:
+
+- **Hard-Wired MAX Charging Across All Protocols (`CONFIG_OPLUS_CUSTOM_CHARGE_CTRL=y`, Zero-Sysfs):**
+  - **USB PC (5V SDP/CDP):** Automatically unlocks up to **`5V / 3,000 mA`** (with MP2650 `4.535V` hardware AICL preserved and 2S `REG02 = 1,800 mA`).
+  - **USB-PD / PPS (3rd-Party Chargers):** Automatically negotiates **`PPS 9.2V / 3,600 mA` (~33W)** on PD 3.0 PPS bricks and **`Fixed 9V / 3,000 mA` (27W)** on 9V PD bricks, keeping `9V / 9.2V PPS` active all the way until `batt_full` (`100%`) without 9V↔5V ping-pong. Ideal for hardware Bypass Charging under heavy load (live-verified `16.57 W` peak / `12.16 W` average straight from PPS 9V into `VSYS` at `0 mA` battery current).
+  - **Hardware Safety Guardrails:** Hard ceiling `VBUS <= 9,400 mV` (never negotiates 15V/20V), stock `REG04 <= 4,435 mV/cell`, `REG02 <= 3,500 mA`, and live thermal ladder with `1°C` hysteresis (`<39°C` full `3.6A`, `39–42°C <= 2.5A`, `42–45°C <= 1.8A`, `>=45°C <= 0.6A`).
+  - **SuperDart 65W (`RK826`):** Auto MAX `65W` (`6.5A`) below `90%` SOC with stock CV handoff at `>= 90%` and safe 5V fallback on aged/high-IR batteries.
+- **Hard-Disabled Qualcomm SDE Hardware LTM (`CONFIG_SDE_DISABLE_LTM=y`):**
+  - Removes `SDE_DSPP_LTM` from `sde_hw_catalog.c` and clears `MDSS_INTR_LTM_0_INTR` / `MDSS_INTR_LTM_1_INTR`.
+  - Userspace `/vendor/lib64/libsdedrm.so` cleanly enters its built-in no-LTM path (live-verified `DppsServer: LTM Post failed ret -95` `-EOPNOTSUPP`, `0` LTM interrupts, `0` composer crashes), permanently preventing automatic ambient-light gamma washout while saving LTM DMA/IRQ overhead and preserving DC Dimming, HBM, Night Light/PCC, Round Corners, and `60/90/120 Hz` VRR.
+- **Unlocked Manual Global HBM `0..4095` (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`):**
+  - Linearly maps manual UI brightness `1..2047` → `1..4095` in `sde_connector.c` (`sde_backlight_device_update_status()`), automatically triggering `DSI_CMD_HBM_ENTER_SWITCH` above `2047` up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel without requiring auto-brightness or `60,101 lux` sunlight.
+  - Preserves `0 -> 0` (screen off), `1 -> 1` (AOD / min dim), DC Dimming (`1100`), FOD dimlayer alpha (`oplus_raw_bl`), and zero double-scaling on FOD exit.
+
+## Included from `r9` (`v4.19.157-rui4-sukisu-419-full-r9`)
 
 Built directly on top of `r8` (`22648dba2ef7`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof (`ae256105...`), KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0`, `34/34` SLPI sensors, or overnight Wi-Fi/idle fixes:
 
