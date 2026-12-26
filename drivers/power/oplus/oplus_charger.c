@@ -91,30 +91,16 @@
 #include <linux/oplus_custom_charge.h>
 
 static struct oplus_chg_chip *g_charger_chip = NULL;
-extern int oplus_vooc_get_custom_chg_current_now(void);
 #ifdef CONFIG_FORCE_FAST_CHARGE
-static int force_fast_charge = 1;
-static int usb_fast_charge_ma = OPLUS_FC_USB_DEF_MA;
+static const int force_fast_charge = 1;
+static const int usb_fast_charge_ma = OPLUS_FC_USB_DEF_MA;
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-static int fc_pd_enable = 1;
-static int fc_pd_use_pps = 1;
-static int fc_pd_current_ma = OPLUS_FC_PD_DEF_MA;
+static const int fc_pd_enable = 1;
+static const int fc_pd_use_pps = 1;
+static const int fc_pd_current_ma = OPLUS_FC_PD_DEF_MA;
 static int fc_pd_thermal_tier = 0;
 static int fc_pd_retry_cnt = 0;
 static bool fc_pd_pps_sync_pending = false;
-static int fc_superdart_enable = 1;
-static int fc_superdart_no_fallback = 1;
-static int fc_superdart_current_ma = 0; /* 0 = Auto max 65W, or 1000..6500 step 500 */
-static bool fc_seen_vooc_adapter = false;
-static bool fc_no_fallback_suspended = false;
-static unsigned long fc_pending_flags;
-#define FC_PEND_INPUT_BIT	0
-#define FC_PEND_PD_BIT		1
-#define FC_PEND_SDART_BIT	2
-static void oplus_fc_apply_work_fn(struct work_struct *work);
-static DECLARE_WORK(oplus_fc_apply_work, oplus_fc_apply_work_fn);
-static void oplus_fc_vooc_unplug_work_fn(struct work_struct *work);
-static DECLARE_DELAYED_WORK(oplus_fc_vooc_unplug_work, oplus_fc_vooc_unplug_work_fn);
 
 static bool oplus_fc_is_pd_subtype(struct oplus_chg_chip *chip)
 {
@@ -197,112 +183,72 @@ static void oplus_fc_restore_default_pd_limits(struct oplus_chg_chip *chip)
 	}
 }
 
-static void oplus_fc_clear_vooc_session_state(void)
-{
-	WRITE_ONCE(fc_seen_vooc_adapter, false);
-	WRITE_ONCE(fc_no_fallback_suspended, false);
-	oplus_vooc_set_disable_adapter_output(false);
-}
-
-static void oplus_fc_vooc_unplug_work_fn(struct work_struct *work)
-{
-	struct oplus_chg_chip *chip = g_charger_chip;
-
-	if (chip && chip->chg_ops && chip->chg_ops->check_chrdet_status &&
-	    chip->chg_ops->check_chrdet_status())
-		return;
-	pr_info("oplus_fc: VOOC unplug grace expired (>4s without VBUS), clearing seen_vooc\n");
-	oplus_fc_clear_vooc_session_state();
-}
-
 int oplus_fc_get_pd_enable(void)
 {
-	return READ_ONCE(fc_pd_enable);
+	return 1;
 }
 EXPORT_SYMBOL(oplus_fc_get_pd_enable);
 
 int oplus_fc_get_pd_use_pps(void)
 {
-	return READ_ONCE(fc_pd_use_pps);
+	return fc_pd_use_pps;
 }
 EXPORT_SYMBOL(oplus_fc_get_pd_use_pps);
 
 int oplus_fc_get_pd_current_ma(void)
 {
-	return READ_ONCE(fc_pd_current_ma);
+	return fc_pd_current_ma;
 }
 EXPORT_SYMBOL(oplus_fc_get_pd_current_ma);
 
 int oplus_fc_get_pd_effective_current_ma(void)
 {
-	return oplus_fc_calc_pd_thermal_cap(g_charger_chip, READ_ONCE(fc_pd_current_ma));
+	return oplus_fc_calc_pd_thermal_cap(g_charger_chip, fc_pd_current_ma);
 }
 EXPORT_SYMBOL(oplus_fc_get_pd_effective_current_ma);
 
 int oplus_fc_get_superdart_enable(void)
 {
-	return READ_ONCE(fc_superdart_enable);
+	return 1;
 }
 EXPORT_SYMBOL(oplus_fc_get_superdart_enable);
 
 int oplus_fc_get_superdart_no_fallback(void)
 {
-	return READ_ONCE(fc_superdart_no_fallback);
+	return 0;
 }
 EXPORT_SYMBOL(oplus_fc_get_superdart_no_fallback);
 
 int oplus_fc_get_superdart_current_ma(void)
 {
-	return READ_ONCE(fc_superdart_current_ma);
+	return 0;
 }
 EXPORT_SYMBOL(oplus_fc_get_superdart_current_ma);
 
 bool oplus_fc_is_no_fallback_suspended(void)
 {
-	return READ_ONCE(fc_seen_vooc_adapter) &&
-	       !READ_ONCE(fc_superdart_enable) &&
-	       READ_ONCE(fc_superdart_no_fallback);
+	return false;
 }
 EXPORT_SYMBOL(oplus_fc_is_no_fallback_suspended);
 
 void oplus_fc_mark_vooc_adapter_seen(bool seen)
 {
-	WRITE_ONCE(fc_seen_vooc_adapter, seen);
+	(void)seen;
 }
 EXPORT_SYMBOL(oplus_fc_mark_vooc_adapter_seen);
 
 void oplus_fc_enforce_no_fallback(void)
 {
-	struct oplus_chg_chip *chip = g_charger_chip;
-
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		if (chip && chip->chg_ops) {
-			if (chip->chg_ops->charging_disable)
-				chip->chg_ops->charging_disable();
-			if (chip->chg_ops->charger_suspend)
-				chip->chg_ops->charger_suspend();
-		}
-		set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
-		schedule_work(&oplus_fc_apply_work);
-	} else if (READ_ONCE(fc_seen_vooc_adapter) && !READ_ONCE(fc_superdart_enable)) {
-		set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
-		schedule_work(&oplus_fc_apply_work);
-	}
 }
 EXPORT_SYMBOL(oplus_fc_enforce_no_fallback);
 
 void oplus_fc_notify_ccdetect_unplug(void)
 {
-	cancel_delayed_work(&oplus_fc_vooc_unplug_work);
-	oplus_fc_clear_vooc_session_state();
 }
 EXPORT_SYMBOL(oplus_fc_notify_ccdetect_unplug);
 
 void oplus_fc_shutdown(void)
 {
-	cancel_work_sync(&oplus_fc_apply_work);
-	cancel_delayed_work_sync(&oplus_fc_vooc_unplug_work);
 }
 EXPORT_SYMBOL(oplus_fc_shutdown);
 #endif
@@ -5881,16 +5827,6 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 		return;
 	}
 #endif
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		if (chip->chg_ops->charging_disable)
-			chip->chg_ops->charging_disable();
-		chip->chg_ops->charger_suspend();
-		chg_err("superdart_no_fallback: hard-suspended MP2650 (0 mA)\n");
-		return;
-	}
-#endif
 	switch (chip->charger_type) {
 	case POWER_SUPPLY_TYPE_UNKNOWN:
 		return;
@@ -6396,16 +6332,6 @@ static void oplus_chg_check_ffc_temp_status(struct oplus_chg_chip *chip)
 
 void oplus_chg_turn_on_ffc1(struct oplus_chg_chip *chip)
 {
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		if (chip->chg_ops && chip->chg_ops->charging_disable)
-			chip->chg_ops->charging_disable();
-		if (chip->chg_ops && chip->chg_ops->charger_suspend)
-			chip->chg_ops->charger_suspend();
-		return;
-	}
-#endif
 	if ((!chip->authenticate) ||(!chip->hmac)) {
 		return;
 	}
@@ -6471,16 +6397,6 @@ void oplus_chg_turn_on_ffc1(struct oplus_chg_chip *chip)
 
 void oplus_chg_turn_on_ffc2(struct oplus_chg_chip *chip)
 {
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		if (chip->chg_ops && chip->chg_ops->charging_disable)
-			chip->chg_ops->charging_disable();
-		if (chip->chg_ops && chip->chg_ops->charger_suspend)
-			chip->chg_ops->charger_suspend();
-		return;
-	}
-#endif
 	if ((!chip->authenticate) ||(!chip->hmac)) {
 		return;
 	}
@@ -6542,16 +6458,6 @@ void oplus_chg_turn_on_ffc2(struct oplus_chg_chip *chip)
 
 void oplus_chg_turn_on_charging(struct oplus_chg_chip *chip)
 {
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		if (chip->chg_ops && chip->chg_ops->charging_disable)
-			chip->chg_ops->charging_disable();
-		if (chip->chg_ops && chip->chg_ops->charger_suspend)
-			chip->chg_ops->charger_suspend();
-		return;
-	}
-#endif
 	if (!chip->authenticate) {
 		return;
 	}
@@ -7993,15 +7899,6 @@ void oplus_chg_variables_reset(struct oplus_chg_chip *chip, bool in)
 		WRITE_ONCE(fc_pd_thermal_tier, 0);
 		WRITE_ONCE(fc_pd_pps_sync_pending, false);
 		oplus_pdo_stop_pps_keepalive();
-		if (!oplus_fc_is_ccdetect_inserted()) {
-			cancel_delayed_work(&oplus_fc_vooc_unplug_work);
-			oplus_fc_clear_vooc_session_state();
-		} else if (READ_ONCE(fc_seen_vooc_adapter)) {
-			mod_delayed_work(system_wq, &oplus_fc_vooc_unplug_work,
-					 msecs_to_jiffies(4000));
-		}
-	} else {
-		cancel_delayed_work(&oplus_fc_vooc_unplug_work);
 	}
 #endif
 	chip->vooc_start_fail = false;
@@ -8437,15 +8334,6 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip)
 			chip->charger_type = chip->chg_ops->get_charger_type();
 			if(chip->chg_ops->get_real_charger_type) {
 				chip->real_charger_type = chip->chg_ops->get_real_charger_type();
-			}
-#endif
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-			cancel_delayed_work(&oplus_fc_vooc_unplug_work);
-			if (chip->charger_type == POWER_SUPPLY_TYPE_USB ||
-			    chip->charger_type == POWER_SUPPLY_TYPE_USB_CDP ||
-			    chip->charger_type == POWER_SUPPLY_TYPE_USB_PD_SDP ||
-			    oplus_fc_is_pd_subtype(chip)) {
-				oplus_fc_clear_vooc_session_state();
 			}
 #endif
 			charger_xlog_printk(CHG_LOG_CRTI, "Charger in 1 charger_type=%d, unknow_type_check[%d]\n",
@@ -10251,10 +10139,6 @@ static void oplus_chg_fast_switch_check(struct oplus_chg_chip *chip)
 		}
 	}
 	if (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-		if (!READ_ONCE(fc_superdart_enable) && READ_ONCE(fc_seen_vooc_adapter))
-			return;
-#endif
 		if (oplus_vooc_get_fastchg_started() == false
 				&& reset_mcu_delay < RESET_MCU_DELAY_30S) {
 			if (mcu_update == true) {
@@ -11511,10 +11395,6 @@ static void oplus_chg_pd_stage1(struct oplus_chg_chip *chip)
 	int i = 0;
 	chg_err("chip->pd_svooc = %d,pd_chging = %d, pps_force_svooc = %d\n", chip->pd_svooc, chip->pd_chging, chip->pps_force_svooc);
 	if (chip->chg_ops->oplus_chg_get_pd_type() > 0 && chip->pd_chging == false) {
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-		if (READ_ONCE(fc_seen_vooc_adapter))
-			oplus_fc_clear_vooc_session_state();
-#endif
 		if (chip->pd_svooc == false) {
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
 			int pd_ret;
@@ -12591,13 +12471,6 @@ void oplus_chg_unsuspend_charger(void)
 	if (!g_charger_chip) {
 		return;
 	}
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	if (oplus_fc_is_no_fallback_suspended()) {
-		WRITE_ONCE(fc_no_fallback_suspended, true);
-		return;
-	}
-	WRITE_ONCE(fc_no_fallback_suspended, false);
-#endif
 	if (oplus_vooc_get_allow_reading() == true) {
 		g_charger_chip->chg_ops->charger_unsuspend();
 	}
@@ -15031,516 +14904,3 @@ int oplus_get_ccdetect_online(void) {
 	return online;
 }
 
-#ifdef CONFIG_FORCE_FAST_CHARGE
-static int oplus_fc_parse_uint(const char *buf, size_t count, unsigned int *val)
-{
-	char kbuf[32];
-	char *s;
-
-	if (!count || count >= sizeof(kbuf))
-		return -EINVAL;
-	memcpy(kbuf, buf, count);
-	kbuf[count] = '\0';
-	s = strim(kbuf);
-	if (!*s)
-		return -EINVAL;
-	return kstrtouint(s, 10, val);
-}
-
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-static void oplus_fc_apply_work_fn(struct work_struct *work)
-{
-	struct oplus_chg_chip *chip = g_charger_chip;
-	unsigned long flags = xchg(&fc_pending_flags, 0);
-
-	if (!chip)
-		return;
-
-	pr_info("oplus_fc_apply: flags=0x%lx exist=%d type=%d usb=%d(%dmA) pd=%d(pps=%d,%dmA) sdart=%d(no_fb=%d,%dmA)\n",
-		flags, chip->charger_exist ? 1 : 0, chip->charger_type,
-		READ_ONCE(force_fast_charge), READ_ONCE(usb_fast_charge_ma),
-		READ_ONCE(fc_pd_enable), READ_ONCE(fc_pd_use_pps), READ_ONCE(fc_pd_current_ma),
-		READ_ONCE(fc_superdart_enable), READ_ONCE(fc_superdart_no_fallback),
-		READ_ONCE(fc_superdart_current_ma));
-
-	if (flags & BIT(FC_PEND_SDART_BIT)) {
-		bool sd_en = (READ_ONCE(fc_superdart_enable) != 0);
-		bool no_fb = (READ_ONCE(fc_superdart_no_fallback) != 0);
-		bool seen = READ_ONCE(fc_seen_vooc_adapter);
-		bool was_hiz = READ_ONCE(fc_no_fallback_suspended);
-		int cur_soc = (chip->ui_soc >= 0) ? chip->ui_soc : chip->soc;
-
-		if (!sd_en) {
-			oplus_vooc_set_disable_adapter_output(true);
-			if (oplus_vooc_get_fastchg_started())
-				oplus_vooc_turn_off_fastchg();
-			if (seen && no_fb) {
-				WRITE_ONCE(fc_no_fallback_suspended, true);
-				if (chip->chg_ops && chip->chg_ops->charging_disable)
-					chip->chg_ops->charging_disable();
-				if (chip->chg_ops && chip->chg_ops->charger_suspend)
-					chip->chg_ops->charger_suspend();
-			} else if (seen && !no_fb) {
-				int wait_i;
-
-				WRITE_ONCE(fc_no_fallback_suspended, false);
-				/* Wait for 10V SVOOC VBUS to settle to 5V before unsuspending MP2650 */
-				for (wait_i = 0; wait_i < 20; wait_i++) {
-					oplus_chg_get_charger_voltage();
-					if (!oplus_vooc_get_fastchg_started() &&
-					    chip->charger_volt < 7500)
-						break;
-					msleep(100);
-				}
-				if (chip->charger_exist && !oplus_vooc_get_fastchg_started() &&
-				    chip->charger_volt < 7500 && chip->mmi_chg &&
-				    chip->stop_voter == 0) {
-					if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
-						chip->chg_ops->charger_unsuspend();
-					if (chip->chg_ops && chip->chg_ops->charging_enable)
-						chip->chg_ops->charging_enable();
-					oplus_chg_set_charging_current(chip);
-					oplus_chg_set_input_current_limit(chip);
-				}
-			}
-		} else {
-			oplus_vooc_set_disable_adapter_output(false);
-			/* Never unsuspend MP2650 onto a live 10V SVOOC bus */
-			if (oplus_vooc_get_fastchg_started()) {
-				WRITE_ONCE(fc_no_fallback_suspended, false);
-			} else if (chip->charger_exist && (seen || was_hiz)) {
-				WRITE_ONCE(fc_no_fallback_suspended, false);
-				chip->svooc_disconnect_count = 0;
-				chip->icon_debounce = false;
-				reset_mcu_delay = 0;
-				if (was_hiz)
-					chip->total_time = 0;
-				if (chip->mmi_chg && chip->stop_voter == 0) {
-					if (seen && cur_soc < 90) {
-						/* 1s idle pulse resets brick VOOC detector after active 5V 2A */
-						if (!was_hiz) {
-							oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
-							if (chip->chg_ops && chip->chg_ops->charger_suspend)
-								chip->chg_ops->charger_suspend();
-							msleep(1000);
-						}
-						if (!chip->charger_exist || !READ_ONCE(fc_superdart_enable) ||
-						    !chip->mmi_chg || chip->stop_voter != 0) {
-							if (!oplus_fc_is_no_fallback_suspended() &&
-							    chip->chg_ops && chip->chg_ops->charger_unsuspend)
-								chip->chg_ops->charger_unsuspend();
-						} else {
-							if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
-								chip->chg_ops->charger_unsuspend();
-							if (chip->chg_ops && chip->chg_ops->charging_enable)
-								chip->chg_ops->charging_enable();
-							msleep(50);
-							oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
-							oplus_vooc_set_fastchg_to_normal_false();
-							oplus_vooc_set_fastchg_dummy_started_false();
-							oplus_vooc_set_fastchg_to_warm_false();
-							oplus_vooc_set_fastchg_to_warm_full_false();
-							oplus_chg_set_chargerid_switch_val(1);
-							oplus_vooc_set_ap_clk_high();
-							oplus_vooc_switch_fast_chg();
-							oplus_chg_wake_update_work();
-						}
-					} else {
-						if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
-							chip->chg_ops->charger_unsuspend();
-						if (chip->chg_ops && chip->chg_ops->charging_enable)
-							chip->chg_ops->charging_enable();
-						oplus_chg_set_charging_current(chip);
-						oplus_chg_set_input_current_limit(chip);
-					}
-				}
-			} else {
-				WRITE_ONCE(fc_no_fallback_suspended, false);
-			}
-		}
-	}
-
-	if (flags & BIT(FC_PEND_PD_BIT)) {
-		if (chip->charger_exist && oplus_fc_is_pd_subtype(chip) &&
-		    chip->chg_ops->oplus_chg_pd_setup) {
-			bool pd_en = (READ_ONCE(fc_pd_enable) != 0);
-
-			chip->pd_adapter_support_9v = true;
-			fc_pd_retry_cnt = 0;
-			WRITE_ONCE(fc_pd_pps_sync_pending, false);
-			chip->chg_ops->oplus_chg_pd_setup();
-			oplus_chg_get_charger_voltage();
-			if (pd_en &&
-			    (chip->charger_volt > 7500 ||
-			     oplus_pdo_get_active_mode(NULL, NULL) >= OPLUS_PD_MODE_FIXED_9V)) {
-				WRITE_ONCE(fc_pd_thermal_tier,
-					   oplus_fc_compute_pd_tier(0, chip->temperature));
-				oplus_chg_turn_on_pd(chip);
-				chip->pd_chging = true;
-			} else {
-				chip->pd_chging = false;
-				WRITE_ONCE(fc_pd_thermal_tier, 0);
-				oplus_fc_restore_default_pd_limits(chip);
-				oplus_chg_set_charging_current(chip);
-				oplus_chg_set_input_current_limit(chip);
-				oplus_chg_enable_burst_mode(true);
-			}
-		}
-	}
-
-	if ((flags & BIT(FC_PEND_INPUT_BIT)) && chip->charger_exist &&
-	    !oplus_vooc_get_fastchg_started() && !oplus_fc_is_no_fallback_suspended()) {
-		oplus_chg_set_charging_current(chip);
-		oplus_chg_set_input_current_limit(chip);
-	}
-}
-#endif
-
-static ssize_t force_fast_charge_show(struct kobject *kobj,
-				      struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(force_fast_charge));
-}
-
-static ssize_t force_fast_charge_store(struct kobject *kobj,
-				       struct kobj_attribute *attr,
-				       const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val > 1)
-		return -EINVAL;
-
-	WRITE_ONCE(force_fast_charge, val ? 1 : 0);
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	set_bit(FC_PEND_INPUT_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-#else
-	if (g_charger_chip && g_charger_chip->charger_exist &&
-	    (g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB ||
-	     g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB_CDP))
-		oplus_chg_set_input_current_limit(g_charger_chip);
-#endif
-	return count;
-}
-
-static ssize_t usb_current_ma_show(struct kobject *kobj,
-				   struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(usb_fast_charge_ma));
-}
-
-static ssize_t usb_current_ma_store(struct kobject *kobj,
-				    struct kobj_attribute *attr,
-				    const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val < OPLUS_FC_USB_MIN_MA || val > OPLUS_FC_USB_MAX_MA)
-		return -EINVAL;
-
-	WRITE_ONCE(usb_fast_charge_ma, (int)val);
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	set_bit(FC_PEND_INPUT_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-#else
-	if (g_charger_chip && g_charger_chip->charger_exist &&
-	    (g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB ||
-	     g_charger_chip->charger_type == POWER_SUPPLY_TYPE_USB_CDP) &&
-	    READ_ONCE(force_fast_charge))
-		oplus_chg_set_input_current_limit(g_charger_chip);
-#endif
-	return count;
-}
-
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-static ssize_t pd_enable_show(struct kobject *kobj,
-			      struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_pd_enable));
-}
-
-static ssize_t pd_enable_store(struct kobject *kobj,
-			       struct kobj_attribute *attr,
-			       const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val > 1)
-		return -EINVAL;
-
-	WRITE_ONCE(fc_pd_enable, val ? 1 : 0);
-	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-	return count;
-}
-
-static ssize_t pd_use_pps_show(struct kobject *kobj,
-			       struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_pd_use_pps));
-}
-
-static ssize_t pd_use_pps_store(struct kobject *kobj,
-				struct kobj_attribute *attr,
-				const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val > 1)
-		return -EINVAL;
-
-	WRITE_ONCE(fc_pd_use_pps, val ? 1 : 0);
-	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-	return count;
-}
-
-static ssize_t pd_current_ma_show(struct kobject *kobj,
-				  struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_pd_current_ma));
-}
-
-static ssize_t pd_current_ma_store(struct kobject *kobj,
-				   struct kobj_attribute *attr,
-				   const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val < OPLUS_FC_PD_MIN_MA || val > OPLUS_FC_PD_MAX_MA)
-		return -EINVAL;
-
-	WRITE_ONCE(fc_pd_current_ma, (int)val);
-	set_bit(FC_PEND_PD_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-	return count;
-}
-
-static ssize_t superdart_enable_show(struct kobject *kobj,
-				     struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_superdart_enable));
-}
-
-static ssize_t superdart_enable_store(struct kobject *kobj,
-				      struct kobj_attribute *attr,
-				      const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val > 1)
-		return -EINVAL;
-
-	WRITE_ONCE(fc_superdart_enable, val ? 1 : 0);
-	set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-	return count;
-}
-
-static ssize_t superdart_no_fallback_show(struct kobject *kobj,
-					  struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_superdart_no_fallback));
-}
-
-static ssize_t superdart_no_fallback_store(struct kobject *kobj,
-					   struct kobj_attribute *attr,
-					   const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0 || val > 1)
-		return -EINVAL;
-
-	WRITE_ONCE(fc_superdart_no_fallback, val ? 1 : 0);
-	set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
-	schedule_work(&oplus_fc_apply_work);
-	return count;
-}
-
-static ssize_t superdart_current_ma_show(struct kobject *kobj,
-					 struct kobj_attribute *attr, char *buf)
-{
-	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(fc_superdart_current_ma));
-}
-
-static ssize_t superdart_current_ma_store(struct kobject *kobj,
-					  struct kobj_attribute *attr,
-					  const char *buf, size_t count)
-{
-	unsigned int val;
-	int ret = oplus_fc_parse_uint(buf, count, &val);
-
-	if (ret < 0)
-		return -EINVAL;
-	if (val != 0 &&
-	    (val < OPLUS_FC_SDART_MIN_MA || val > OPLUS_FC_SDART_MAX_MA ||
-	     (val % OPLUS_FC_SDART_STEP_MA) != 0))
-		return -EINVAL;
-
-	WRITE_ONCE(fc_superdart_current_ma, (int)val);
-	return count;
-}
-
-static ssize_t status_show(struct kobject *kobj,
-			   struct kobj_attribute *attr, char *buf)
-{
-	struct oplus_chg_chip *chip = g_charger_chip;
-	int pd_mode, pd_vbus = 0, pd_ibus = 0;
-	const char *pd_mode_str = "NONE";
-	const char *chg_type_str = "NONE";
-	int subtype = 0, vbus_mv = 0, aicl_ma = 0;
-	int batt_curr_ma = 0, batt_volt_mv = 0, batt_temp = 0, soc = 0;
-	int chg_exist = 0, vooc_started = 0, vooc_curr = 0;
-	long power_mw = 0;
-
-	pd_mode = oplus_pdo_get_active_mode(&pd_vbus, &pd_ibus);
-	if (pd_mode == OPLUS_PD_MODE_PPS)
-		pd_mode_str = "PPS";
-	else if (pd_mode == OPLUS_PD_MODE_FIXED_9V)
-		pd_mode_str = "FIXED_9V";
-	else if (pd_mode == OPLUS_PD_MODE_FIXED_5V)
-		pd_mode_str = "FIXED_5V";
-
-	if (chip) {
-		chg_exist = chip->charger_exist ? 1 : 0;
-		switch (chip->charger_type) {
-		case POWER_SUPPLY_TYPE_USB:
-			chg_type_str = "USB_PC";
-			break;
-		case POWER_SUPPLY_TYPE_USB_DCP:
-			chg_type_str = "DCP";
-			break;
-		case POWER_SUPPLY_TYPE_USB_CDP:
-			chg_type_str = "CDP";
-			break;
-		case POWER_SUPPLY_TYPE_USB_PD_SDP:
-			chg_type_str = "PD_SDP";
-			break;
-		default:
-			chg_type_str = chg_exist ? "OTHER" : "NONE";
-			break;
-		}
-		if (chg_exist) {
-			if (chip->chg_ops && chip->chg_ops->get_charger_subtype)
-				subtype = chip->chg_ops->get_charger_subtype();
-			if (chip->chg_ops && chip->chg_ops->get_dyna_aicl_result)
-				aicl_ma = chip->chg_ops->get_dyna_aicl_result();
-			vbus_mv = chip->charger_volt;
-		}
-		batt_curr_ma = chip->icharging;
-		batt_volt_mv = chip->batt_volt;
-		batt_temp = chip->temperature;
-		soc = (chip->ui_soc >= 0) ? chip->ui_soc : chip->soc;
-		vooc_started = oplus_vooc_get_fastchg_started() ? 1 : 0;
-		vooc_curr = vooc_started ? oplus_vooc_get_custom_chg_current_now() : 0;
-		/* Dual-cell (2S): pack voltage = batt_volt * vbatt_num; icharging < 0 while charging */
-		if (batt_curr_ma < 0)
-			power_mw = (long)(-batt_curr_ma) * (long)batt_volt_mv *
-				   (chip->vbatt_num > 0 ? chip->vbatt_num : 1) / 1000L;
-	}
-
-	return scnprintf(buf, PAGE_SIZE,
-		"charger_exist=%d\n"
-		"charger_type=%s\n"
-		"charger_subtype=%d\n"
-		"pd_mode=%s\n"
-		"pd_vbus_mv=%d\n"
-		"pd_ibus_ma=%d\n"
-		"vbus_mv=%d\n"
-		"aicl_ma=%d\n"
-		"batt_curr_ma=%d\n"
-		"batt_volt_mv=%d\n"
-		"power_mw=%ld\n"
-		"batt_temp_c10=%d\n"
-		"soc=%d\n"
-		"vooc_started=%d\n"
-		"vooc_curr_ma=%d\n"
-		"seen_vooc=%d\n"
-		"no_fallback_suspended=%d\n",
-		chg_exist, chg_type_str, subtype,
-		pd_mode_str, pd_vbus, pd_ibus,
-		vbus_mv, aicl_ma, batt_curr_ma, batt_volt_mv, power_mw,
-		batt_temp, soc, vooc_started, vooc_curr,
-		READ_ONCE(fc_seen_vooc_adapter) ? 1 : 0,
-		READ_ONCE(fc_no_fallback_suspended) ? 1 : 0);
-}
-
-static struct kobj_attribute pd_enable_attr =
-	__ATTR(pd_enable, 0644, pd_enable_show, pd_enable_store);
-static struct kobj_attribute pd_use_pps_attr =
-	__ATTR(pd_use_pps, 0644, pd_use_pps_show, pd_use_pps_store);
-static struct kobj_attribute pd_current_ma_attr =
-	__ATTR(pd_current_ma, 0644, pd_current_ma_show, pd_current_ma_store);
-static struct kobj_attribute superdart_enable_attr =
-	__ATTR(superdart_enable, 0644, superdart_enable_show, superdart_enable_store);
-static struct kobj_attribute superdart_no_fallback_attr =
-	__ATTR(superdart_no_fallback, 0644, superdart_no_fallback_show, superdart_no_fallback_store);
-static struct kobj_attribute superdart_current_ma_attr =
-	__ATTR(superdart_current_ma, 0644, superdart_current_ma_show, superdart_current_ma_store);
-static struct kobj_attribute status_attr =
-	__ATTR(status, 0444, status_show, NULL);
-#endif
-
-static struct kobj_attribute force_fast_charge_attr =
-	__ATTR(force_fast_charge, 0644, force_fast_charge_show, force_fast_charge_store);
-static struct kobj_attribute usb_current_ma_attr =
-	__ATTR(usb_current_ma, 0644, usb_current_ma_show, usb_current_ma_store);
-
-static struct attribute *fast_charge_attrs[] = {
-	&force_fast_charge_attr.attr,
-	&usb_current_ma_attr.attr,
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-	&pd_enable_attr.attr,
-	&pd_use_pps_attr.attr,
-	&pd_current_ma_attr.attr,
-	&superdart_enable_attr.attr,
-	&superdart_no_fallback_attr.attr,
-	&superdart_current_ma_attr.attr,
-	&status_attr.attr,
-#endif
-	NULL,
-};
-
-static const struct attribute_group fast_charge_attr_group = {
-	.attrs = fast_charge_attrs,
-};
-
-static struct kobject *fast_charge_kobj;
-
-static int __init oplus_force_fast_charge_init(void)
-{
-	int ret;
-
-	fast_charge_kobj = kobject_create_and_add("fast_charge", kernel_kobj);
-	if (!fast_charge_kobj)
-		return -ENOMEM;
-
-	ret = sysfs_create_group(fast_charge_kobj, &fast_charge_attr_group);
-	if (ret) {
-		kobject_put(fast_charge_kobj);
-		fast_charge_kobj = NULL;
-		return ret;
-	}
-
-	pr_info("oplus_custom_charge_ctrl: usb=%d(%dmA) pd=%d(pps=%d,%dmA) superdart=%d(no_fb=%d,%dmA)\n",
-		force_fast_charge, usb_fast_charge_ma,
-#ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
-		fc_pd_enable, fc_pd_use_pps, fc_pd_current_ma,
-		fc_superdart_enable, fc_superdart_no_fallback, fc_superdart_current_ma
-#else
-		0, 0, 0, 0, 0, 0
-#endif
-	);
-	return 0;
-}
-late_initcall(oplus_force_fast_charge_init);
-#endif
