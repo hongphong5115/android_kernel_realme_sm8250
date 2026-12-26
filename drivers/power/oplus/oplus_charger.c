@@ -101,6 +101,7 @@ static int fc_pd_use_pps = 1;
 static int fc_pd_current_ma = OPLUS_FC_PD_DEF_MA;
 static int fc_pd_thermal_tier = 0;
 static int fc_pd_retry_cnt = 0;
+static bool fc_pd_pps_sync_pending = false;
 static int fc_superdart_enable = 1;
 static int fc_superdart_no_fallback = 1;
 static int fc_superdart_current_ma = 0; /* 0 = Auto max 65W, or 1000..6500 step 500 */
@@ -282,6 +283,9 @@ void oplus_fc_enforce_no_fallback(void)
 			if (chip->chg_ops->charger_suspend)
 				chip->chg_ops->charger_suspend();
 		}
+		set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
+		schedule_work(&oplus_fc_apply_work);
+	} else if (READ_ONCE(fc_seen_vooc_adapter) && !READ_ONCE(fc_superdart_enable)) {
 		set_bit(FC_PEND_SDART_BIT, &fc_pending_flags);
 		schedule_work(&oplus_fc_apply_work);
 	}
@@ -7982,6 +7986,7 @@ void oplus_chg_variables_reset(struct oplus_chg_chip *chip, bool in)
 	if (!in) {
 		fc_pd_retry_cnt = 0;
 		WRITE_ONCE(fc_pd_thermal_tier, 0);
+		WRITE_ONCE(fc_pd_pps_sync_pending, false);
 		oplus_pdo_stop_pps_keepalive();
 		if (!oplus_fc_is_ccdetect_inserted()) {
 			cancel_delayed_work(&oplus_fc_vooc_unplug_work);
@@ -11519,6 +11524,7 @@ static void oplus_chg_pd_stage1(struct oplus_chg_chip *chip)
 			    (chip->charger_volt > 7500 ||
 			     oplus_pdo_get_active_mode(NULL, NULL) >= OPLUS_PD_MODE_FIXED_9V)) {
 				fc_pd_retry_cnt = 0;
+				WRITE_ONCE(fc_pd_pps_sync_pending, false);
 				WRITE_ONCE(fc_pd_thermal_tier,
 					   oplus_fc_compute_pd_tier(0, chip->temperature));
 				oplus_chg_turn_on_pd(chip);
@@ -11704,13 +11710,14 @@ static void oplus_chg_pps_config(struct oplus_chg_chip *chip)
 		WRITE_ONCE(fc_pd_thermal_tier, 0);
 		return;
 	}
-	/* Recover 9V/PPS after PD Hard Reset or Baseus multi-port SRC_CAP drop to 5V */
-	if (chip->pd_adapter_support_9v && chip->pd_chging &&
+	/* Recover 9V/PPS & clear stale pd_chging after Hard Reset or multi-port SRC_CAP drop to 5V */
+	if (chip->pd_chging &&
 	    chip->charger_volt <= 7500 &&
-	    oplus_pdo_get_active_mode(NULL, NULL) < OPLUS_PD_MODE_FIXED_9V &&
-	    chip->batt_volt < max(chip->limits.vbatt_pdqc_to_9v_thr,
-				  OPLUS_FC_PD_TO_9V_VBATT_MV)) {
+	    oplus_pdo_get_active_mode(NULL, NULL) < OPLUS_PD_MODE_FIXED_9V) {
 		chip->pd_chging = false;
+		WRITE_ONCE(fc_pd_thermal_tier, 0);
+		WRITE_ONCE(fc_pd_pps_sync_pending, false);
+		oplus_fc_restore_default_pd_limits(chip);
 	}
 #endif
 	oplus_chg_pd_stage1(chip);
@@ -11873,6 +11880,7 @@ static void oplus_chg_pdqc_to_normal(struct oplus_chg_chip *chip)
 				chip->pd_chging = false;
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
 				WRITE_ONCE(fc_pd_thermal_tier, 0);
+				WRITE_ONCE(fc_pd_pps_sync_pending, false);
 #endif
 				oplus_chg_get_charger_voltage();
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
@@ -12370,7 +12378,8 @@ static void oplus_fg_soft_reset_work(struct work_struct *work)
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
 static void oplus_fc_check_pd_thermal_ladder(struct oplus_chg_chip *chip)
 {
-	int cur_tier, new_tier, cap_ma;
+	int cur_tier, new_tier, cap_ma, ret;
+	bool pps_retry;
 
 	if (!chip || !chip->charger_exist || !READ_ONCE(fc_pd_enable) ||
 	    !oplus_fc_is_pd_subtype(chip))
@@ -12381,16 +12390,23 @@ static void oplus_fc_check_pd_thermal_ladder(struct oplus_chg_chip *chip)
 
 	cur_tier = READ_ONCE(fc_pd_thermal_tier);
 	new_tier = oplus_fc_compute_pd_tier(cur_tier, chip->temperature);
-	if (new_tier == cur_tier)
+	pps_retry = READ_ONCE(fc_pd_pps_sync_pending);
+	if (new_tier == cur_tier && !pps_retry)
 		return;
 
 	WRITE_ONCE(fc_pd_thermal_tier, new_tier);
 	cap_ma = oplus_fc_calc_pd_thermal_cap(chip, READ_ONCE(fc_pd_current_ma));
-	pr_info("oplus_fc: PD thermal tier %d -> %d (temp=%d, cap=%dmA)\n",
-		cur_tier, new_tier, chip->temperature, cap_ma);
+	pr_info("oplus_fc: PD thermal tier %d -> %d (temp=%d, cap=%dmA, retry=%d)\n",
+		cur_tier, new_tier, chip->temperature, cap_ma, pps_retry ? 1 : 0);
 
-	if (oplus_pdo_get_active_mode(NULL, NULL) == OPLUS_PD_MODE_PPS)
-		oplus_pdo_select_pps(OPLUS_FC_PD_PPS_VBUS_MV, cap_ma);
+	if (oplus_pdo_get_active_mode(NULL, NULL) == OPLUS_PD_MODE_PPS &&
+	    chip->chg_ops && chip->chg_ops->oplus_chg_pd_setup) {
+		ret = chip->chg_ops->oplus_chg_pd_setup();
+		WRITE_ONCE(fc_pd_pps_sync_pending,
+			   ret < 0 && oplus_pdo_get_active_mode(NULL, NULL) == OPLUS_PD_MODE_PPS);
+	} else {
+		WRITE_ONCE(fc_pd_pps_sync_pending, false);
+	}
 
 	oplus_chg_set_charging_current(chip);
 	oplus_chg_set_input_current_limit(chip);
@@ -15100,20 +15116,27 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 								chip->chg_ops->charger_suspend();
 							msleep(1000);
 						}
-						if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
-							chip->chg_ops->charger_unsuspend();
-						if (chip->chg_ops && chip->chg_ops->charging_enable)
-							chip->chg_ops->charging_enable();
-						msleep(50);
-						oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
-						oplus_vooc_set_fastchg_to_normal_false();
-						oplus_vooc_set_fastchg_dummy_started_false();
-						oplus_vooc_set_fastchg_to_warm_false();
-						oplus_vooc_set_fastchg_to_warm_full_false();
-						oplus_chg_set_chargerid_switch_val(1);
-						oplus_vooc_set_ap_clk_high();
-						oplus_vooc_switch_fast_chg();
-						oplus_chg_wake_update_work();
+						if (!chip->charger_exist || !READ_ONCE(fc_superdart_enable) ||
+						    !chip->mmi_chg || chip->stop_voter != 0) {
+							if (!oplus_fc_is_no_fallback_suspended() &&
+							    chip->chg_ops && chip->chg_ops->charger_unsuspend)
+								chip->chg_ops->charger_unsuspend();
+						} else {
+							if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
+								chip->chg_ops->charger_unsuspend();
+							if (chip->chg_ops && chip->chg_ops->charging_enable)
+								chip->chg_ops->charging_enable();
+							msleep(50);
+							oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
+							oplus_vooc_set_fastchg_to_normal_false();
+							oplus_vooc_set_fastchg_dummy_started_false();
+							oplus_vooc_set_fastchg_to_warm_false();
+							oplus_vooc_set_fastchg_to_warm_full_false();
+							oplus_chg_set_chargerid_switch_val(1);
+							oplus_vooc_set_ap_clk_high();
+							oplus_vooc_switch_fast_chg();
+							oplus_chg_wake_update_work();
+						}
 					} else {
 						if (chip->chg_ops && chip->chg_ops->charger_unsuspend)
 							chip->chg_ops->charger_unsuspend();
@@ -15136,6 +15159,7 @@ static void oplus_fc_apply_work_fn(struct work_struct *work)
 
 			chip->pd_adapter_support_9v = true;
 			fc_pd_retry_cnt = 0;
+			WRITE_ONCE(fc_pd_pps_sync_pending, false);
 			chip->chg_ops->oplus_chg_pd_setup();
 			oplus_chg_get_charger_voltage();
 			if (pd_en &&

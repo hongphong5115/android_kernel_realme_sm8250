@@ -3231,7 +3231,10 @@ void oplus_vooc_turn_off_fastchg(void)
 	chg_err("oplus_vooc_turn_off_fastchg\n");
 	oplus_chg_set_chargerid_switch_val(0);
 	oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
-
+	oplus_vooc_check_set_mcu_sleep();
+	cancel_delayed_work_sync(&chip->fastchg_work);
+	oplus_chg_set_chargerid_switch_val(0);
+	oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
 	oplus_vooc_check_set_mcu_sleep();
 
 	chip->allow_reading = true;
