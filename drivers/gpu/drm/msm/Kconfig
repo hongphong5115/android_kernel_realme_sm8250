@@ -102,3 +102,23 @@ config DRM_MSM_DSI_10NM_PHY
 	default y
 	help
 	  Choose this option if DSI PHY on SDM845 is used on the platform.
+
+config SDE_DISABLE_LTM
+	bool "Disable Qualcomm SDE hardware Local Tone Mapping (LTM)"
+	depends on DRM_MSM
+	default n
+	help
+	  Do not advertise SDE_DSPP_LTM hardware capabilities or register
+	  LTM histogram interrupts in the SDE catalog. Userspace libsdedrm
+	  cleanly takes its built-in no-LTM path, preventing automatic
+	  ambient-light gamma/contrast shifts while saving LTM DMA/IRQ overhead.
+
+config OPLUS_UNLOCK_HBM_BACKLIGHT
+	bool "Unlock full Global HBM backlight range on manual slider"
+	depends on DRM_MSM
+	default n
+	help
+	  Linearly map the manual UI brightness range (1..brightness_normal_max)
+	  across the full panel hardware range (1..bl_max_level), enabling
+	  Global HBM (e.g. 2048..4095 on Samsung E4 AMS662ZS01) without
+	  requiring auto-brightness or sunlight lux thresholds.

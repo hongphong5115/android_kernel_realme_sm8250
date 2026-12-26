@@ -2511,6 +2511,9 @@ static int sde_dspp_parse_dt(struct device_node *np,
 			set_bit(SDE_DSPP_AD, &dspp->features);
 		}
 
+#ifdef CONFIG_SDE_DISABLE_LTM
+		sde_cfg->ltm_count = 0;
+#else
 		sblk->ltm.id = SDE_DSPP_LTM;
 		sde_cfg->ltm_count = ltm_off_count;
 		if (ltm_prop_value && (i < ltm_off_count) &&
@@ -2521,6 +2524,7 @@ static int sde_dspp_parse_dt(struct device_node *np,
 				LTM_VERSION, 0);
 			set_bit(SDE_DSPP_LTM, &dspp->features);
 		}
+#endif
 
 		sblk->rc.id = SDE_DSPP_RC;
 		sde_cfg->rc_count = rc_off_count;
@@ -4457,6 +4461,10 @@ static int _sde_hardware_pre_caps(struct sde_mdss_cfg *sde_cfg, uint32_t hw_rev)
 		rc = -ENODEV;
 	}
 
+#ifdef CONFIG_SDE_DISABLE_LTM
+	clear_bit(MDSS_INTR_LTM_0_INTR, sde_cfg->mdss_irqs);
+	clear_bit(MDSS_INTR_LTM_1_INTR, sde_cfg->mdss_irqs);
+#endif
 	if (!rc)
 		rc = sde_hardware_format_caps(sde_cfg, hw_rev);
 

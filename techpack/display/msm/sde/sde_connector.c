@@ -152,6 +152,22 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 				bl_lvl = interpolate(brightness, lut[i-1].brightness,
 						lut[i].brightness, lut[i-1].alpha,
 						lut[i].alpha, display->panel->oplus_priv.bl_interpolate_nosub);
+#ifdef CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT
+		} else if (brightness == 1) {
+			bl_lvl = 1;
+		} else if (brightness >= display->panel->bl_config.brightness_normal_max_level) {
+			bl_lvl = display->panel->bl_config.bl_max_level;
+		} else if (display->panel->bl_config.brightness_normal_max_level > 1 &&
+			   display->panel->bl_config.bl_max_level >
+			   display->panel->bl_config.bl_normal_max_level) {
+			bl_lvl = 1 + mult_frac(brightness - 1,
+					display->panel->bl_config.bl_max_level - 1,
+					display->panel->bl_config.brightness_normal_max_level - 1);
+		} else {
+			bl_lvl = mult_frac(brightness, display->panel->bl_config.bl_normal_max_level,
+					display->panel->bl_config.brightness_normal_max_level);
+		}
+#else
 		} else if (brightness > display->panel->bl_config.brightness_normal_max_level) {
 			bl_lvl = interpolate(brightness,
 					display->panel->bl_config.brightness_normal_max_level,
@@ -162,6 +178,7 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 			bl_lvl = mult_frac(brightness, display->panel->bl_config.bl_normal_max_level,
 					display->panel->bl_config.brightness_normal_max_level);
 		}
+#endif
 	}
 #endif
 
