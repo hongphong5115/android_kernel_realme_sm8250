@@ -64,21 +64,32 @@ bool wakeup_shrink_slabd(gfp_t gfp_mask, int nid,
 				 struct mem_cgroup *memcg,
 				 int priority, struct reclaim_state *reclaim_state)
 {
+	unsigned long reclaimed;
+
 	if (unlikely(!kshrink_slabd_setup))
 		return false;
 
-	if (asp.shrink_slabd_runnable == 1)
-		return true;
+	/*
+	 * Harvest any slab pages reclaimed asynchronously by kshrink_slabd
+	 * into the caller's own per-thread reclaim_state without overwriting
+	 * current->reclaim_state. Replacing current->reclaim_state with the
+	 * global async_reclaim_state breaks MGLRU's per-thread mm_walk
+	 * invariant and can cause direct-reclaim threads to kfree(&pgdat->mm_walk).
+	 */
+	reclaimed = xchg(&async_reclaim_state.reclaimed_slab, 0);
+	if (reclaim_state && reclaimed)
+		reclaim_state->reclaimed_slab += reclaimed;
 
-	async_reclaim_state.reclaimed_slab = 0;
-	current->reclaim_state = reclaim_state = &async_reclaim_state;
+	if (READ_ONCE(asp.shrink_slabd_runnable) == 1)
+		return true;
 
 	asp.shrink_slabd_gfp_mask = gfp_mask;
 	asp.shrink_slabd_nid = nid;
 	asp.shrink_slabd_memcg = memcg;
 	asp.shrink_slabd_priority = priority;
 
-	asp.shrink_slabd_runnable = 1;
+	smp_wmb();
+	WRITE_ONCE(asp.shrink_slabd_runnable, 1);
 	wake_up_interruptible(&shrink_slabd_wait);
 
 	return true;
@@ -148,7 +159,8 @@ static int kshrink_slabd_func(void *p)
 
 	while (!kthread_should_stop()) {
 		wait_event_freezable(shrink_slabd_wait,
-					(asp.shrink_slabd_runnable == 1));
+					(READ_ONCE(asp.shrink_slabd_runnable) == 1));
+		smp_rmb();
 
 		set_kshrink_slabd_cpus();
 
@@ -159,7 +171,7 @@ static int kshrink_slabd_func(void *p)
 
 		shrink_slab(gfp_mask, nid, memcg, priority);
 
-		asp.shrink_slabd_runnable = 0;
+		WRITE_ONCE(asp.shrink_slabd_runnable, 0);
 	}
 	current->flags &= ~(PF_MEMALLOC | PF_SWAPWRITE | PF_KSWAPD);
 	current->reclaim_state = NULL;

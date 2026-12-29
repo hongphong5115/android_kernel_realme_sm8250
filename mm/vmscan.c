@@ -3947,18 +3947,23 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 	} while (err == -EAGAIN && walk->next_addr && !mm_is_oom_victim(mm));
 }
 
-static struct lru_gen_mm_walk *alloc_mm_walk(void)
+static struct lru_gen_mm_walk *alloc_mm_walk(bool *allocated)
 {
-	if (current->reclaim_state && current->reclaim_state->mm_walk)
+	if (current->reclaim_state && current->reclaim_state->mm_walk) {
+		if (allocated)
+			*allocated = false;
 		return current->reclaim_state->mm_walk;
+	}
 
+	if (allocated)
+		*allocated = true;
 	return kzalloc(sizeof(struct lru_gen_mm_walk),
 		       __GFP_HIGH | __GFP_NOMEMALLOC | __GFP_NOWARN);
 }
 
-static void free_mm_walk(struct lru_gen_mm_walk *walk)
+static void free_mm_walk(struct lru_gen_mm_walk *walk, bool allocated)
 {
-	if (!current->reclaim_state || !current->reclaim_state->mm_walk)
+	if (allocated)
 		kfree(walk);
 }
 
@@ -4073,6 +4078,7 @@ static bool try_to_inc_max_seq(struct lruvec *lruvec, unsigned long max_seq,
 			       struct scan_control *sc, bool can_swap, bool full_scan)
 {
 	bool success;
+	bool allocated = false;
 	struct lru_gen_mm_walk *walk;
 	struct mm_struct *mm = NULL;
 	struct lru_gen_struct *lrugen = &lruvec->lrugen;
@@ -4090,7 +4096,7 @@ static bool try_to_inc_max_seq(struct lruvec *lruvec, unsigned long max_seq,
 		goto done;
 	}
 
-	walk = alloc_mm_walk();
+	walk = alloc_mm_walk(&allocated);
 	if (!walk) {
 		success = iterate_mm_list_nowalk(lruvec, max_seq);
 		goto done;
@@ -4109,7 +4115,7 @@ static bool try_to_inc_max_seq(struct lruvec *lruvec, unsigned long max_seq,
 		cond_resched();
 	} while (mm);
 
-	free_mm_walk(walk);
+	free_mm_walk(walk, allocated);
 done:
 	if (!success) {
 		if (!current_is_kswapd() && !sc->priority)
@@ -4232,6 +4238,7 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg;
 	bool success = false;
+	bool use_pgdat_walk;
 	unsigned long min_ttl = READ_ONCE(lru_gen_min_ttl);
 
 	VM_BUG_ON(!current_is_kswapd());
@@ -4252,7 +4259,9 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 	sc->memcgs_need_swapping = true;
 	sc->memcgs_avoid_swapping = true;
 
-	current->reclaim_state->mm_walk = &pgdat->mm_walk;
+	use_pgdat_walk = current->reclaim_state && current == pgdat->kswapd[0];
+	if (use_pgdat_walk)
+		current->reclaim_state->mm_walk = &pgdat->mm_walk;
 
 	memcg = mem_cgroup_iter(NULL, NULL, NULL);
 	do {
@@ -4264,7 +4273,8 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 		cond_resched();
 	} while ((memcg = mem_cgroup_iter(NULL, memcg, NULL)));
 
-	current->reclaim_state->mm_walk = NULL;
+	if (use_pgdat_walk)
+		current->reclaim_state->mm_walk = NULL;
 
 	/*
 	 * The main goal is to OOM kill if every generation from all memcgs is
@@ -4786,6 +4796,7 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 	long scanned = 0;
 	bool need_aging = false;
 	bool swapped = false;
+	bool use_pgdat_walk;
 	unsigned long reclaimed = sc->nr_reclaimed;
 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
 
@@ -4793,7 +4804,9 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 
 	blk_start_plug(&plug);
 
-	if (current_is_kswapd())
+	use_pgdat_walk = current_is_kswapd() && current->reclaim_state &&
+			 current == pgdat->kswapd[0];
+	if (use_pgdat_walk)
 		current->reclaim_state->mm_walk = &pgdat->mm_walk;
 
 	while (true) {
@@ -4831,7 +4844,7 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 	if (!swapped)
 		sc->memcgs_need_swapping = false;
 done:
-	if (current_is_kswapd())
+	if (use_pgdat_walk)
 		current->reclaim_state->mm_walk = NULL;
 
 	blk_finish_plug(&plug);
@@ -5335,6 +5348,7 @@ static ssize_t lru_gen_seq_write(struct file *file, const char __user *src,
 	char *cur, *next;
 	unsigned int flags;
 	int err = 0;
+	bool allocated = false;
 	struct reclaim_state rs = {};
 	struct scan_control sc = {
 		.may_writepage = true,
@@ -5356,7 +5370,7 @@ static ssize_t lru_gen_seq_write(struct file *file, const char __user *src,
 	next = buf;
 	next[len] = '\0';
 
-	rs.mm_walk = alloc_mm_walk();
+	rs.mm_walk = alloc_mm_walk(&allocated);
 	if (!rs.mm_walk) {
 		kvfree(buf);
 		return -ENOMEM;
@@ -5394,7 +5408,7 @@ static ssize_t lru_gen_seq_write(struct file *file, const char __user *src,
 	memalloc_noreclaim_restore(flags);
 	current->reclaim_state = NULL;
 
-	free_mm_walk(rs.mm_walk);
+	free_mm_walk(rs.mm_walk, allocated);
 	kvfree(buf);
 
 	return err ? : len;
