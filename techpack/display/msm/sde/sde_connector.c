@@ -157,12 +157,23 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 			bl_lvl = 1;
 		} else if (brightness >= display->panel->bl_config.brightness_normal_max_level) {
 			bl_lvl = display->panel->bl_config.bl_max_level;
-		} else if (display->panel->bl_config.brightness_normal_max_level > 1 &&
+		} else if (display->panel->bl_config.brightness_normal_max_level > 10 &&
 			   display->panel->bl_config.bl_max_level >
 			   display->panel->bl_config.bl_normal_max_level) {
-			bl_lvl = 1 + mult_frac(brightness - 1,
-					display->panel->bl_config.bl_max_level - 1,
-					display->panel->bl_config.brightness_normal_max_level - 1);
+			u32 normal_max = display->panel->bl_config.brightness_normal_max_level;
+			u32 bl_normal_max = display->panel->bl_config.bl_normal_max_level;
+			u32 bl_max = display->panel->bl_config.bl_max_level;
+			u32 knee = mult_frac(normal_max, 9, 10);
+
+			if (brightness <= knee) {
+				bl_lvl = mult_frac(brightness, bl_normal_max, normal_max);
+			} else {
+				u32 bl_knee = mult_frac(knee, bl_normal_max, normal_max);
+
+				bl_lvl = bl_knee + mult_frac(brightness - knee,
+						bl_max - bl_knee,
+						normal_max - knee);
+			}
 		} else {
 			bl_lvl = mult_frac(brightness, display->panel->bl_config.bl_normal_max_level,
 					display->panel->bl_config.brightness_normal_max_level);

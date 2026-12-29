@@ -118,7 +118,8 @@ config OPLUS_UNLOCK_HBM_BACKLIGHT
 	depends on DRM_MSM
 	default n
 	help
-	  Linearly map the manual UI brightness range (1..brightness_normal_max)
-	  across the full panel hardware range (1..bl_max_level), enabling
-	  Global HBM (e.g. 2048..4095 on Samsung E4 AMS662ZS01) without
-	  requiring auto-brightness or sunlight lux thresholds.
+	  Keep 0-90% of the manual UI brightness range (1..90% of
+	  brightness_normal_max) on the stock 1:1 Normal curve so indoor
+	  auto-brightness remains accurate, and smoothly ramp the top 10%
+	  (90%..100%) into Global HBM up to bl_max_level (4095 on Samsung
+	  E4 AMS662ZS01).
