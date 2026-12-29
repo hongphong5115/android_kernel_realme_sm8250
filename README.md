@@ -50,9 +50,12 @@ Built directly on top of `r9` (`d2e122ecb691`) with zero regressions to 1:1 stoc
 - **Hard-Disabled Qualcomm SDE Hardware LTM (`CONFIG_SDE_DISABLE_LTM=y`):**
   - Removes `SDE_DSPP_LTM` from `sde_hw_catalog.c` and clears `MDSS_INTR_LTM_0_INTR` / `MDSS_INTR_LTM_1_INTR`.
   - Userspace `/vendor/lib64/libsdedrm.so` cleanly enters its built-in no-LTM path (live-verified `DppsServer: LTM Post failed ret -95` `-EOPNOTSUPP`, `0` LTM interrupts, `0` composer crashes), permanently preventing automatic ambient-light gamma washout while saving LTM DMA/IRQ overhead and preserving DC Dimming, HBM, Night Light/PCC, Round Corners, and `60/90/120 Hz` VRR.
-- **Unlocked Manual Global HBM `0..4095` (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`):**
-  - Linearly maps manual UI brightness `1..2047` → `1..4095` in `sde_connector.c` (`sde_backlight_device_update_status()`), automatically triggering `DSI_CMD_HBM_ENTER_SWITCH` above `2047` up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel without requiring auto-brightness or `60,101 lux` sunlight.
-  - Preserves `0 -> 0` (screen off), `1 -> 1` (AOD / min dim), DC Dimming (`1100`), FOD dimlayer alpha (`oplus_raw_bl`), and zero double-scaling on FOD exit.
+- **Unlocked Manual Global HBM `0..4095` (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`, `90/10` Curve):**
+  - Uses a 2-segment piecewise-linear mapping in `sde_connector.c` (`sde_backlight_device_update_status()`): keeps **`0–90%`** of the manual UI brightness range (`1..1842`) on the stock **1:1 Normal** curve (so indoor Auto-Brightness remains 100% stock-accurate instead of doubling), and smoothly ramps the top **`90–100%`** (`1843..2047`) into Global HBM (`2048..4095`, crossing `2048` at ~91%) up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel.
+  - Preserves `0 -> 0` (screen off), `1 -> 1` (AOD / min dim), monotonic clamping at `>= 2047 -> 4095`, DC Dimming (`1100`), FOD dimlayer alpha (`oplus_raw_bl`), and zero double-scaling on FOD exit.
+- **MGLRU (`0x0003`) + `kshrink_slabd` / `multi-kswapd` Panic Fix (`mm/kshrink_slabd.c`, `mm/vmscan.c`):**
+  - Fixed a fatal `Oops: 96000005` in `kfree()` called from `try_to_inc_max_seq()` under heavy direct reclaim: `wakeup_shrink_slabd()` previously overwrote `current->reclaim_state` with the shared global `async_reclaim_state`, causing direct-reclaim threads to borrow `kswapd`'s static `&pgdat->mm_walk` and later `kfree()` it after `kswapd` cleared `mm_walk`.
+  - Preserves per-thread `current->reclaim_state` (harvesting `async_reclaim_state.reclaimed_slab` via `xchg()` with `READ_ONCE`/`WRITE_ONCE` + barriers), tracks explicit `kzalloc` ownership in `alloc_mm_walk()`/`free_mm_walk()`, and restricts `&pgdat->mm_walk` reuse to primary `pgdat->kswapd[0]` for `CONFIG_OPLUS_MULTI_KSWAPD` safety while keeping full MGLRU `0x0003` (`core` + `mm_walk`) active.
 
 ## Included from `r9` (`v4.19.157-rui4-sukisu-419-full-r9`)
 
