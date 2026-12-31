@@ -7237,7 +7237,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 #ifdef OPLUS_CUSTOM_OP_DEF
 	if (g_oplus_chip->hiz_gnd_cable && !vbus_rising) {
 		ccdetect_level = gpio_get_value(chg->ccdetect_gpio);
-		if (!ccdetect_level && fastchging && oplus_fc_get_superdart_enable()) {
+		if (!ccdetect_level && fastchging) {
 			g_oplus_chip->icon_debounce = true;
 			g_oplus_chip->svooc_disconnect_count++;
 			g_oplus_chip->cool_down_bck = g_oplus_chip->cool_down;
@@ -8953,7 +8953,6 @@ static void oplus_ccdetect_work(struct work_struct *work)
 		oplus_ccdetect_enable();
 		oplus_wake_up_usbtemp_thread();
 	} else {
-		oplus_fc_notify_ccdetect_unplug();
 		oplus_chg_clear_abnormal_adapter_var();
 		if (oplus_ccdetect_get_power_role() != POWER_SUPPLY_TYPEC_PR_SINK
 				&& oplus_get_otg_switch_status() == false)
@@ -8982,19 +8981,6 @@ static void oplus_ccdetect_work(struct work_struct *work)
 
 	vote(chg->awake_votable, CCDETECT_VOTER, false, 0);
 }
-
-bool oplus_fc_is_ccdetect_inserted(void)
-{
-	struct smb_charger *chg;
-
-	if (!g_oplus_chip || !g_oplus_chip->pmic_spmi.smb5_chip)
-		return false;
-	if (!oplus_ccdetect_check_is_gpio(g_oplus_chip))
-		return false;
-	chg = &g_oplus_chip->pmic_spmi.smb5_chip->chg;
-	return gpio_get_value(chg->ccdetect_gpio) == 0;
-}
-EXPORT_SYMBOL(oplus_fc_is_ccdetect_inserted);
 
 void oplus_usbtemp_recover_work(struct work_struct *work)
 {
@@ -16739,7 +16725,7 @@ int oplus_chg_set_pd_config()
 	int ret = 0;
 	struct oplus_chg_chip *chip = g_oplus_chip;
 	int cnt_pd_retry = 0, charger_volt = 0;
-	int pd_en, use_pps, target_ma;
+	int use_pps, target_ma;
 	int active_mode, active_vbus = 0, active_ibus = 0;
 	bool at_high_vbus, over_temp_5v;
 
@@ -16753,13 +16739,11 @@ int oplus_chg_set_pd_config()
 	over_temp_5v = (chip->limits.tbatt_pdqc_to_5v_thr > 0 &&
 			chip->temperature > chip->limits.tbatt_pdqc_to_5v_thr);
 	/*** wait 300ms for pd_active = true only before initial 5V -> 9V/PPS boost ****/
-	if (oplus_fc_get_pd_enable() && !chip->batt_full && !chip->cool_down_force_5v &&
-	    !over_temp_5v &&
+	if (!chip->batt_full && !chip->cool_down_force_5v && !over_temp_5v &&
 	    (active_mode == OPLUS_PD_MODE_NONE || active_mode == OPLUS_PD_MODE_FIXED_5V))
 		msleep(300);
 
 	mutex_lock(&pd_select_pdo_v);
-	pd_en = oplus_fc_get_pd_enable();
 	use_pps = oplus_fc_get_pd_use_pps();
 	target_ma = oplus_fc_get_pd_effective_current_ma();
 	active_mode = oplus_pdo_get_active_mode(&active_vbus, &active_ibus);
@@ -16772,7 +16756,7 @@ int oplus_chg_set_pd_config()
 		printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 3000, ret);
 	} else
 #endif
-	if (!pd_en || chip->cool_down_force_5v || chip->batt_full || over_temp_5v) {
+	if (chip->cool_down_force_5v || chip->batt_full || over_temp_5v) {
 		if (at_high_vbus) {
 			int drop_ma = min(target_ma, OPLUS_FC_PD_FIXED_MAX_MA);
 
@@ -16785,8 +16769,9 @@ int oplus_chg_set_pd_config()
 					break;
 				msleep(100);
 			}
-			printk(KERN_ERR "%s: force 5V pd_en=%d full=%d over_temp=%d vbus[5000], ibus[%d], ret[%d]\n",
-			       __func__, pd_en, chip->batt_full, over_temp_5v, drop_ma, ret);
+			printk(KERN_ERR "%s: force 5V full=%d cool_5v=%d over_temp=%d vbus[5000], ibus[%d], ret[%d]\n",
+			       __func__, chip->batt_full, chip->cool_down_force_5v,
+			       over_temp_5v, drop_ma, ret);
 			msleep(300);
 			printk(KERN_ERR "%s: charger voltage=%d\n", __func__,
 			       usbtemp_get_charger_voltage_now());
@@ -17702,7 +17687,6 @@ static void smb5_shutdown(struct platform_device *pdev)
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	int level = 0;
 #endif
-	oplus_fc_shutdown();
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	if (g_oplus_chip) {
 		oplus_vooc_reset_mcu();

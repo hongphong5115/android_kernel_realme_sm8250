@@ -89,22 +89,24 @@ config OPLUS_CHARGER_WIRELESS_PEN
 
 
 config FORCE_FAST_CHARGE
-	bool "Force USB SDP fast charge via /sys/kernel/fast_charge/"
+	bool "Force USB SDP/CDP fast charge (hard-wired 3000 mA)"
 	default n
 	help
-	  Allows overriding the standard 500 mA USB SDP (PC USB) input current
-	  limit in OPLUS_CHG via /sys/kernel/fast_charge/. Hardware AICL and all
-	  OPLUS thermal/safety protections remain active.
+	  Overrides the standard 500 mA USB SDP/CDP (PC USB) input current limit
+	  in OPLUS_CHG to hard-wired 3000 mA (no sysfs interface). Hardware AICL
+	  and all OPLUS thermal/safety protections remain active.
 
 config OPLUS_CUSTOM_CHARGE_CTRL
-	bool "Full OPLUS custom charging control (USB 3A, PD 9V/PPS 3.6A, SuperDart 65W)"
+	bool "OPLUS hard-wired MAX charging defaults (USB 3A, PD 9V/PPS 3.6A, SuperDart 65W)"
 	depends on FORCE_FAST_CHARGE
 	default y
 	help
-	  Adds hard switches and current sliders under /sys/kernel/fast_charge/
-	  for USB PC (500..3000 mA), USB-PD Fixed 9V/3A (27W) & PPS 9.2V/3.6A
-	  with 7s keepalive, and SuperDart 65W (1000..6500 mA + hard ON/OFF with
-	  no 5V 2A fallback and automatic stock CV handoff at SOC >= 90%).
+	  Enables hard-wired MAX charging defaults with no /sys/kernel/fast_charge/
+	  sysfs surface: USB PC 5V/3000 mA (4.535V AICL, 2S REG02 1800 mA),
+	  USB-PD Fixed 9V/3A (27W) & PPS 9.2V/3.6A (VBUS <= 9400 mV,
+	  REG02 <= 3500 mA) with 7s keepalive and thermal ladder (39/42/45C ->
+	  2500/1800/600 mA), and SuperDart 65W with automatic stock CV handoff
+	  at SOC >= 90% and safe 5V fallback.
 
 source "drivers/power/oplus/Kconfig"
 #endif
