@@ -8,7 +8,7 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 
 | Branch | Latest Tag / Release | Description |
 | :--- | :--- | :--- |
-| `feat/sukisu-nova-419-full` *(latest / `r10`)* | [`v4.19.157-rui4-sukisu-419-full-r10`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r10) *(Latest)* | **Latest `r10` branch:** Everything in `r9` **+** module-free zero-sysfs **MAX Charging across all protocols** (`USB PC 5V/3A`, `PD Fixed 9V/3A = 27W`, `PD PPS 9.2V/3.6A ≈ 33W` held until `batt_full` with `VBUS <= 9.4V` ceiling & live thermal ladder, `SuperDart 65W Auto <90%` + safe CV/5V handoff), **hard-disabled Qualcomm SDE hardware LTM** (`CONFIG_SDE_DISABLE_LTM=y`, `-95 EOPNOTSUPP`, zero DMA/IRQ overhead), and **unlocked manual Global HBM `0..4095`** (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`, Samsung E4 `AMS662ZS01`) |
+| `feat/sukisu-nova-419-full` *(latest / `r12`)* | [`v4.19.157-rui4-sukisu-419-full-r12`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r12) *(Latest)* | **Latest `r12` branch:** Everything in `r11` **+** upgraded built-in **NoMount `v2.4.1`** kernel driver (Bloom-skip child lookup, `readdir` dedupe fix, trimmed `dentry_revalidate`, direct SELinux copy), **MGLRU `0x0003` + `kshrink_slabd`/`multi-kswapd` panic & race fixes**, **90/10 manual Global HBM `0..4095`**, **hard-disabled SDE hardware LTM**, and module-free zero-sysfs **MAX Charging across all protocols** (`USB PC 5V/3A`, `PD Fixed 9V/3A = 27W`, `PD PPS 9.2V/3.6A ≈ 33W`, `SuperDart 65W Auto <90%`) |
 | `feat/sukisu-nova-r10` *(merged into `419-full`)* | [`v4.19.157-rui4-sukisu-419-full-r10`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r10) | Feature development branch for `r10` charging & display upgrades |
 | `feat/sukisu-nova-r9` *(merged into `419-full`)* | [`v4.19.157-rui4-sukisu-419-full-r9`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r9) | Feature development branch for `r9` upgrades |
 | `feat/sukisu-nova-susfs-nomount` *(default / `r7` baseline)* | [`v4.19.157-rui4-sukisu-419-full-r7`](https://github.com/hongphong5115/android_kernel_realme_sm8250/releases/tag/v4.19.157-rui4-sukisu-419-full-r7) | **Conservative `r7` baseline branch:** Full 100% SukiSU-Nova 4.19 backport, SUSFS `v2.4.0`, NoMount `v2.4.0`, KPM `kpimg v0xe00`, clean `/proc/kallsyms`, 1:1 stock banner, stock `SMEM_SENSOR` (`SOURCE_NUM=3`) sensor fix, and Auto-AVB2 AnyKernel3 (PR #3 reverted cleanly to preserve exact `r7` tree) |
@@ -38,9 +38,30 @@ Companion flashing, EDL 9008 recovery, and sensor fix toolkit: [`hongphong5115/r
 - **Auto-Disable AVB 2.0 in AnyKernel3:**
   - AnyKernel3 zip automatically checks `vbmeta`, `vbmeta_system`, and `vbmeta_vendor` (`AVB0` magic + `4096`-byte UFS sector-aligned I/O) and sets `flags |= 0x02` (`VERIFICATION_DISABLED`) before flashing `boot`.
 
-## New in `r10` (`feat/sukisu-nova-419-full` — Latest Release)
+## New in `r12` (`feat/sukisu-nova-419-full` — Latest Release)
 
-Built directly on top of `r9` (`d2e122ecb691`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof (`ae256105...`), KPM `kpimg v0xe00`, SUSFS `v2.4.0`, NoMount `v2.4.0`, `34/34` SLPI sensors, or overnight Wi-Fi/idle fixes — **100% built-in from boot with zero userspace modules and zero `/sys/kernel/fast_charge` sysfs surface**:
+Built directly on top of `r11` (`f4fea747c489`) with zero regressions to 1:1 stock banner, `/proc/config.gz` spoof (`ae256105...`), KPM `kpimg v0xe00`, SUSFS `v2.4.0`, `34/34` SLPI sensors, or overnight Wi-Fi/idle fixes:
+
+- **NoMount Kernel Driver Upgraded `v2.4.0` → `v2.4.1` (`fs/nomount/`, upstream `maxsteeel/nomount` @ `76dd549067`, protocol `24`):**
+  - Adds Bloom-filter skip optimization for negative child lookups (`#154`), per-file `readdir` cursor cookies & duplicate directory entry fix (`#151`), trimmed `dentry_revalidate` hot path, immutable stat fidelity, direct SELinux context copy, and upstream bug fixes (`#147`, `#148`, `#153`).
+  - Live-verified on `RMX3370RU` with NoMount userspace `v2.4.1 (900)` (`0` leaked `/proc/kallsyms`, `0` mount leaks, `SELinux Enforcing`, `39/39` active VFS rules).
+- **CI Maintenance:** Upgraded GitHub Actions workflow to Node 24 major versions (`checkout@v7`, `cache@v6`, `upload-artifact@v7`, `action-gh-release@v3`).
+
+## Included from `r11` (`v4.19.157-rui4-sukisu-419-full-r11`)
+
+- **MGLRU (`0x0003`) + `kshrink_slabd` / `multi-kswapd` Panic & Race Fixes (`mm/kshrink_slabd.c`, `mm/vmscan.c`):**
+  - Fixed a fatal `Oops: 96000005` in `kfree()` called from `try_to_inc_max_seq()` under heavy direct reclaim by preserving per-thread `current->reclaim_state`, tracking explicit `kzalloc` ownership in `alloc_mm_walk()`/`free_mm_walk()`, and restricting `&pgdat->mm_walk` reuse to primary `pgdat->kswapd[0]` for `CONFIG_OPLUS_MULTI_KSWAPD` safety while keeping full MGLRU `0x0003` (`core` + `mm_walk`) active.
+  - Serialized `kshrink_slabd` handoff (`shrink_slabd_lock`), pinned non-root `memcg` via `css_tryget_online()`/`css_put()` (with synchronous fallback when busy/offlining), and switched slab accounting to stack-local `worker_reclaim_state` + `atomic_long_t`.
+- **90/10 Piecewise Curve for Manual Global HBM `0..4095` (`sde_connector.c`):**
+  - Keeps **`0–90%`** of the manual UI brightness range (`1..1842`) on the stock **1:1 Normal** curve (so indoor Auto-Brightness remains 100% stock-accurate instead of doubling), and smoothly ramps the top **`90–100%`** (`1843..2047`) into Global HBM (`2048..4095`, crossing `2048` at ~91%) up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel.
+  - Preserves `0 -> 0` (screen off), `1 -> 1` (AOD / min dim), monotonic clamping at `>= 2047 -> 4095`, DC Dimming (`1100`), FOD dimlayer alpha (`oplus_raw_bl`), and zero double-scaling on FOD exit.
+- **Charging, Defconfig & CI Hardening:**
+  - Aligned `tbatt_pdqc_to_5v_thr` over-temp `9V -> 5V` downgrade check in both PD setup and stage1 (`oplus_battery_msm8250.c`, `oplus_charger.c`), removed stale `r10-rc9` fast-charge Kconfig/AICL/stubs and 7 dead legacy defconfig symbols (byte-identical `out/.config`).
+  - Pinned `SukiSU_patch` (`kpimg v0xe00`) & `AnyKernel3` commits with SHA-256 verification, fixed `smartpa_pm.h` trailing newline so `headers_install` exits `0` cleanly, and fixed AVB2 hex log formatting.
+
+## Included from `r10` (`v4.19.157-rui4-sukisu-419-full-r10`)
+
+Built directly on top of `r9` (`d2e122ecb691`) — **100% built-in from boot with zero userspace modules and zero `/sys/kernel/fast_charge` sysfs surface**:
 
 - **Hard-Wired MAX Charging Across All Protocols (`CONFIG_OPLUS_CUSTOM_CHARGE_CTRL=y`, Zero-Sysfs):**
   - **USB PC (5V SDP/CDP):** Automatically unlocks up to **`5V / 3,000 mA`** (with MP2650 `4.535V` hardware AICL preserved and 2S `REG02 = 1,800 mA`).
@@ -50,12 +71,8 @@ Built directly on top of `r9` (`d2e122ecb691`) with zero regressions to 1:1 stoc
 - **Hard-Disabled Qualcomm SDE Hardware LTM (`CONFIG_SDE_DISABLE_LTM=y`):**
   - Removes `SDE_DSPP_LTM` from `sde_hw_catalog.c` and clears `MDSS_INTR_LTM_0_INTR` / `MDSS_INTR_LTM_1_INTR`.
   - Userspace `/vendor/lib64/libsdedrm.so` cleanly enters its built-in no-LTM path (live-verified `DppsServer: LTM Post failed ret -95` `-EOPNOTSUPP`, `0` LTM interrupts, `0` composer crashes), permanently preventing automatic ambient-light gamma washout while saving LTM DMA/IRQ overhead and preserving DC Dimming, HBM, Night Light/PCC, Round Corners, and `60/90/120 Hz` VRR.
-- **Unlocked Manual Global HBM `0..4095` (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`, `90/10` Curve):**
-  - Uses a 2-segment piecewise-linear mapping in `sde_connector.c` (`sde_backlight_device_update_status()`): keeps **`0–90%`** of the manual UI brightness range (`1..1842`) on the stock **1:1 Normal** curve (so indoor Auto-Brightness remains 100% stock-accurate instead of doubling), and smoothly ramps the top **`90–100%`** (`1843..2047`) into Global HBM (`2048..4095`, crossing `2048` at ~91%) up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel.
-  - Preserves `0 -> 0` (screen off), `1 -> 1` (AOD / min dim), monotonic clamping at `>= 2047 -> 4095`, DC Dimming (`1100`), FOD dimlayer alpha (`oplus_raw_bl`), and zero double-scaling on FOD exit.
-- **MGLRU (`0x0003`) + `kshrink_slabd` / `multi-kswapd` Panic Fix (`mm/kshrink_slabd.c`, `mm/vmscan.c`):**
-  - Fixed a fatal `Oops: 96000005` in `kfree()` called from `try_to_inc_max_seq()` under heavy direct reclaim: `wakeup_shrink_slabd()` previously overwrote `current->reclaim_state` with the shared global `async_reclaim_state`, causing direct-reclaim threads to borrow `kswapd`'s static `&pgdat->mm_walk` and later `kfree()` it after `kswapd` cleared `mm_walk`.
-  - Preserves per-thread `current->reclaim_state` (harvesting `async_reclaim_state.reclaimed_slab` via `xchg()` with `READ_ONCE`/`WRITE_ONCE` + barriers), tracks explicit `kzalloc` ownership in `alloc_mm_walk()`/`free_mm_walk()`, and restricts `&pgdat->mm_walk` reuse to primary `pgdat->kswapd[0]` for `CONFIG_OPLUS_MULTI_KSWAPD` safety while keeping full MGLRU `0x0003` (`core` + `mm_walk`) active.
+- **Unlocked Manual Global HBM `0..4095` (`CONFIG_OPLUS_UNLOCK_HBM_BACKLIGHT=y`):**
+  - Unlocks manual brightness up to the 12-bit hardware maximum `4095` on the Samsung E4 `AMS662ZS01` panel even with Auto-Brightness OFF (refined to the `90/10` curve in `r11`).
 
 ## Included from `r9` (`v4.19.157-rui4-sukisu-419-full-r9`)
 
@@ -109,7 +126,7 @@ make O=out ARCH=arm64 CC=clang LD=ld.lld \
   CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
   olddefconfig
 # Required so KSU_PREINIT compiles runner.elf instead of falling back to -DKSU_NO_PREINIT
-make O=out ARCH=arm64 headers_install || true
+make O=out ARCH=arm64 CC=clang LD=ld.lld headers_install
 test -f out/usr/include/linux/unistd.h
 
 export KBUILD_BUILD_VERSION="1"
