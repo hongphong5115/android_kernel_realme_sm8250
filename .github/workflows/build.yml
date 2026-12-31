@@ -69,7 +69,7 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             olddefconfig < /dev/null
           # Install UAPI headers so KSU_PREINIT compiles its static aarch64 nolibc runner.elf
-          make O=out ARCH=arm64 headers_install || true
+          make O=out ARCH=arm64 CC=clang LD=ld.lld headers_install < /dev/null
           test -f out/usr/include/linux/unistd.h
           export KBUILD_BUILD_VERSION="1"
           export KBUILD_BUILD_TIMESTAMP="Mon Oct 14 18:50:16 CST 2024"
@@ -87,11 +87,16 @@ jobs:
       - name: Patch Image with SukiSU KPM (kpimg v0xe00)
         if: ${{ inputs.enable_kpm == true || startsWith(github.ref, 'refs/tags/') }}
         run: |
+          KPM_SHA="4ee085a39e3c95e44c9cac7af040e83bf926e6fa"
           mkdir -p /tmp/kpm
           curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kpm/kptools-linux \
-            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux"
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_SHA}/kpm/kptools-linux"
           curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kpm/kpimg \
-            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg"
+            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_SHA}/kpm/kpimg"
+          cat << 'SHAEF' | sha256sum -c -
+          a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d  /tmp/kpm/kptools-linux
+          14fc6564fa092afe4a2293268cd061da64a20f61dc91396a404daf13d053f5ca  /tmp/kpm/kpimg
+          SHAEF
           chmod +x /tmp/kpm/kptools-linux
           cp out/arch/arm64/boot/Image /tmp/kpm/Image
           /tmp/kpm/kptools-linux -p -i /tmp/kpm/Image -k /tmp/kpm/kpimg -o /tmp/kpm/oImage
@@ -104,7 +109,12 @@ jobs:
           ZIP_NAME: ${{ inputs.zip_name || 'realmeNeo2-rui4-sukisu-419-full-4.19.157' }}
         run: |
           mkdir -p dist
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
+          ANYKERNEL3_SHA="41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
+          rm -rf /tmp/AnyKernel3
+          git init /tmp/AnyKernel3
+          git -C /tmp/AnyKernel3 remote add origin https://github.com/osm0sis/AnyKernel3.git
+          git -C /tmp/AnyKernel3 fetch --depth=1 origin "$ANYKERNEL3_SHA"
+          git -C /tmp/AnyKernel3 checkout --detach FETCH_HEAD
           cp out/arch/arm64/boot/Image /tmp/AnyKernel3/Image
           cat << 'AKEOF' > /tmp/AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
@@ -151,7 +161,7 @@ jobs:
               cur=$(dd if="$hdr" bs=1 skip=123 count=1 2>/dev/null | od -An -tu1 | tr -d ' \n\r\t');
               [ -n "$cur" ] || continue;
               if [ $((cur & 2)) -ne 0 ]; then
-                ui_print " - $part: AVB 2.0 already disabled (flags=0x0$cur)";
+                ui_print " - $part: AVB 2.0 already disabled (flags=$(printf '0x%02x' "$cur"))";
                 continue;
               fi;
               new=$((cur | 2));
@@ -163,7 +173,7 @@ jobs:
               sync;
               verify=$(dd if="$dev" bs=1 skip=123 count=1 2>/dev/null | od -An -tu1 | tr -d ' \n\r\t');
               if [ "$verify" = "$new" ]; then
-                ui_print " - $part: disabled AVB 2.0 (0x0$cur -> 0x0$verify)";
+                ui_print " - $part: disabled AVB 2.0 ($(printf '0x%02x' "$cur") -> $(printf '0x%02x' "$verify"))";
               else
                 ui_print " - $part: warning - verify mismatch (got $verify)";
               fi;
