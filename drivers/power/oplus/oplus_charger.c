@@ -11399,7 +11399,10 @@ static void oplus_chg_pd_stage1(struct oplus_chg_chip *chip)
 #ifdef CONFIG_OPLUS_CUSTOM_CHARGE_CTRL
 			int pd_ret;
 
-			if (!chip->pd_adapter_support_9v || chip->batt_full || chip->cool_down_force_5v)
+			if (!chip->pd_adapter_support_9v || chip->batt_full ||
+			    chip->cool_down_force_5v ||
+			    (chip->limits.tbatt_pdqc_to_5v_thr > 0 &&
+			     chip->temperature > chip->limits.tbatt_pdqc_to_5v_thr))
 				return;
 			pd_ret = chip->chg_ops->oplus_chg_pd_setup();
 			oplus_chg_get_charger_voltage();
